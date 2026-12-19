@@ -544,7 +544,7 @@ private fun EasyPrintScreen(
                                         val old = editorImages[index]
                                         editorImages[index] = old.copy(
                                             centerX = old.centerX + dx / 2f,
-                                            centerY = old.centerY + dy / 2f,
+                                            centerY = (old.centerY + dy / 2f).coerceAtLeast((old.height + dy) / 2f + 12f),
                                             width = (old.width + dx).coerceIn(24f, 1600f),
                                             height = (old.height + dy).coerceIn(24f, 3000f)
                                         )
@@ -553,7 +553,7 @@ private fun EasyPrintScreen(
                                         val old = editorImages[index]
                                         editorImages[index] = old.copy(
                                             centerX = old.centerX + pan.x,
-                                            centerY = old.centerY + pan.y,
+                                            centerY = (old.centerY + pan.y).coerceAtLeast(old.height / 2f + 12f),
                                             width = (old.width * zoom).coerceIn(24f, 1200f),
                                             height = (old.height * zoom).coerceIn(24f, 2400f),
                                             rotation = old.rotation + rotation
@@ -610,6 +610,26 @@ private fun EasyPrintScreen(
                                     cropPan += Offset(pan.x / size.width, pan.y / size.height)
                                     cropZoom = (cropZoom * zoom).coerceIn(1f, 6f)
                                 }
+                            }
+                            .pointerInput(source, cropWidth, cropHeight) {
+                                var resizing = false
+                                detectDragGestures(
+                                    onDragStart = { point ->
+                                        val x = size.width * (1f + cropWidth) / 2f
+                                        val y = size.height * (1f + cropHeight) / 2f
+                                        resizing = kotlin.math.abs(point.x - x) < 48f &&
+                                            kotlin.math.abs(point.y - y) < 48f
+                                    },
+                                    onDrag = { change, amount ->
+                                        if (resizing) {
+                                            cropWidth = (cropWidth + amount.x / size.width * 2f).coerceIn(0.2f, 1f)
+                                            cropHeight = (cropHeight + amount.y / size.height * 2f).coerceIn(0.2f, 1f)
+                                            change.consume()
+                                        }
+                                    },
+                                    onDragEnd = { resizing = false },
+                                    onDragCancel = { resizing = false }
+                                )
                             }
                     ) {
                         val image = source.asImageBitmap()
@@ -743,7 +763,7 @@ private fun CompositionCanvas(
                         kotlin.math.abs(px - item.centerX) <= item.width / 2f &&
                             kotlin.math.abs(py - item.centerY) <= item.height / 2f
                     }
-                    val index = if (selectedIndex in items.indices) selectedIndex else hit
+                    val index = hit ?: -1
                     if (index >= 0) {
                         onSelect(index)
                         onTransform(index,
