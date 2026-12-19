@@ -20,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
@@ -31,7 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,7 +54,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +78,8 @@ import java.io.OutputStream
 import java.util.UUID
 
 private const val PRINTER_WIDTH = 384
+private const val IMAGE_FRAME_HEIGHT = 384
+private const val IMAGE_GAP = 12
 private const val PREFS_NAME = "easyprint_settings"
 private const val PREF_LAST_MAC = "last_printer_mac"
 private const val PREF_DARK_MODE = "dark_mode"
@@ -95,6 +97,13 @@ private val accentColors = listOf(
 private val accentNames = listOf("Зелёный", "Синий", "Фиолетовый", "Розовый", "Оранжевый", "Бирюзовый", "Жёлтый")
 private val SPP_UUID: UUID =
     UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+private data class EditableImage(
+    val bitmap: Bitmap,
+    val scale: Float = 1f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f
+)
 
 private enum class PrintAlignment(val title: String) {
     LEFT("Слева"), CENTER("По центру"), RIGHT("Справа")
@@ -183,30 +192,23 @@ private fun EasyPrintScreen(
     var autoConnectAttempted by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
     var printMode by remember { mutableStateOf("Текст") }
-    var imageBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var imageScale by remember { mutableStateOf(1f) }
-    var imageOffsetX by remember { mutableStateOf(0f) }
-    var imageOffsetY by remember { mutableStateOf(0f) }
-    val drawingStrokes = remember { mutableStateListOf<List<Offset>>() }
-    var drawingEnabled by remember { mutableStateOf(false) }
+    val editorImages = remember { androidx.compose.runtime.mutableStateListOf<EditableImage>() }
 
     val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        var added = 0
+        uris.forEach { uri ->
             try {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    imageBitmap = BitmapFactory.decodeStream(stream)
+                    BitmapFactory.decodeStream(stream)?.let {
+                        editorImages.add(EditableImage(it))
+                        added++
+                    }
                 }
-                imageScale = 1f
-                imageOffsetX = 0f
-                imageOffsetY = 0f
-                drawingStrokes.clear()
-                status = if (imageBitmap != null) "Изображение загружено" else "Не удалось открыть изображение"
-            } catch (e: Exception) {
-                status = "Ошибка открытия изображения: ${e.message}"
-            }
+            } catch (_: Exception) {}
         }
+        status = if (added > 0) "Добавлено изображений: $added" else "Изображения не добавлены"
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -286,25 +288,21 @@ private fun EasyPrintScreen(
 
     fun printImageNow() {
         val activeSocket = socket
-        val source = imageBitmap
+        val sources = editorImages.toList()
         if (activeSocket == null || !activeSocket.isConnected) {
             status = "Сначала подключитесь к принтеру"
             page = AppPage.CONNECTION
             return
         }
-        if (source == null) {
-            status = "Сначала выберите изображение"
+        if (sources.isEmpty()) {
+            status = "Сначала добавьте изображения"
             return
         }
         busy = true
         status = "Подготовка изображения…"
-        val scale = imageScale
-        val offsetX = imageOffsetX
-        val offsetY = imageOffsetY
-        val strokes = drawingStrokes.map { it.toList() }
         Thread {
             try {
-                val bitmap = renderEditedImage(source, scale, offsetX, offsetY, strokes)
+                val bitmap = renderEditedImages(sources)
                 val data = bitmapToEscPos(bitmap)
                 activeSocket.outputStream.apply { write(data); flush() }
                 activity.runOnUiThread {
@@ -513,73 +511,58 @@ private fun EasyPrintScreen(
                 } else {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Редактор изображения", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("Редактор изображений", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                "Лист 384 × 576 точек. Масштаб меняет кадрирование, смещение задаёт расположение.",
+                                "Перетаскивайте изображение пальцем внутри рамки. Двумя пальцами меняйте масштаб. Каждая рамка станет отдельным фрагментом чека.",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            OutlinedButton(
+                            Button(
                                 onClick = { imagePicker.launch("image/*") },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (imageBitmap == null) "Выбрать изображение" else "Заменить изображение") }
+                            ) { Text("Добавить изображения") }
 
-                            if (imageBitmap != null) {
-                                ImageEditorPreview(
-                                    bitmap = imageBitmap!!,
-                                    scale = imageScale,
-                                    offsetX = imageOffsetX,
-                                    offsetY = imageOffsetY,
-                                    strokes = drawingStrokes,
-                                    drawingEnabled = drawingEnabled,
-                                    onStroke = { point ->
-                                        if (drawingStrokes.isEmpty() || drawingStrokes.last().isNotEmpty()) {
-                                            drawingStrokes.add(listOf(point))
-                                        }
-                                    },
-                                    onDrag = { point ->
-                                        if (drawingStrokes.isNotEmpty()) {
-                                            val last = drawingStrokes.last()
-                                            drawingStrokes[drawingStrokes.lastIndex] = last + point
-                                        }
-                                    }
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = drawingEnabled, onCheckedChange = { drawingEnabled = it })
-                                    Text("Рисование поверх изображения")
-                                }
-                                Text("Кадрирование / масштаб: ${(imageScale * 100).toInt()}%")
-                                Slider(
-                                    value = imageScale,
-                                    onValueChange = { imageScale = it },
-                                    valueRange = 0.5f..2.5f
-                                )
-                                Text("Расположение по горизонтали")
-                                Slider(value = imageOffsetX, onValueChange = { imageOffsetX = it }, valueRange = -1f..1f)
-                                Text("Расположение по вертикали")
-                                Slider(value = imageOffsetY, onValueChange = { imageOffsetY = it }, valueRange = -1f..1f)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { drawingStrokes.clear() },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Очистить рисунок") }
-                                    OutlinedButton(
-                                        onClick = {
-                                            imageScale = 1f
-                                            imageOffsetX = 0f
-                                            imageOffsetY = 0f
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Сбросить кадр") }
-                                }
-                            } else {
+                            if (editorImages.isEmpty()) {
                                 Text("Пока ничего не выбрано.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Text("Фрагментов: ${editorImages.size} · итоговая высота подстроится автоматически")
+                                editorImages.forEachIndexed { index, item ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Изображение ${index + 1}", fontWeight = FontWeight.Medium)
+                                            TextButton(onClick = { editorImages.removeAt(index) }) { Text("Удалить") }
+                                        }
+                                        ImageCropPreview(
+                                            item = item,
+                                            onTransform = { pan, zoom ->
+                                                val current = editorImages[index]
+                                                editorImages[index] = current.copy(
+                                                    scale = (current.scale * zoom).coerceIn(1f, 4f),
+                                                    offsetX = current.offsetX + pan.x / PRINTER_WIDTH,
+                                                    offsetY = current.offsetY + pan.y / IMAGE_FRAME_HEIGHT
+                                                )
+                                            }
+                                        )
+                                        Text("Масштаб: ${(item.scale * 100).toInt()}% · двигайте изображение прямо в рамке",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        OutlinedButton(
+                                            onClick = { editorImages[index] = item.copy(scale = 1f, offsetX = 0f, offsetY = 0f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Сбросить кадр") }
+                                    }
+                                    if (index != editorImages.lastIndex) HorizontalDivider()
+                                }
                             }
                             Button(
                                 onClick = { printImageNow() },
                                 modifier = Modifier.fillMaxWidth(),
-                                enabled = socket?.isConnected == true && !busy && imageBitmap != null
-                            ) { Text(if (busy) "Подождите…" else "Напечатать изображение") }
+                                enabled = socket?.isConnected == true && !busy && editorImages.isNotEmpty()
+                            ) { Text(if (busy) "Подождите…" else "Напечатать все изображения") }
                         }
                     }
                 }
@@ -645,97 +628,64 @@ private fun EasyPrintScreen(
 }
 
 @Composable
-private fun ImageEditorPreview(
-    bitmap: Bitmap,
-    scale: Float,
-    offsetX: Float,
-    offsetY: Float,
-    strokes: List<List<Offset>>,
-    drawingEnabled: Boolean,
-    onStroke: (Offset) -> Unit,
-    onDrag: (Offset) -> Unit
+private fun ImageCropPreview(
+    item: EditableImage,
+    onTransform: (Offset, Float) -> Unit
 ) {
-    val image = remember(bitmap) { bitmap.asImageBitmap() }
+    val image = remember(item.bitmap) { item.bitmap.asImageBitmap() }
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(2f / 3f)
-            .pointerInput(drawingEnabled) {
-                if (drawingEnabled) {
-                    detectDragGestures(
-                        onDragStart = { point ->
-                            onStroke(Offset(
-                                (point.x / size.width).coerceIn(0f, 1f),
-                                (point.y / size.height).coerceIn(0f, 1f)
-                            ))
-                        },
-                        onDrag = { change, _ ->
-                            val point = change.position
-                            onDrag(Offset(
-                                (point.x / size.width).coerceIn(0f, 1f),
-                                (point.y / size.height).coerceIn(0f, 1f)
-                            ))
-                        }
-                    )
+            .aspectRatio(1f)
+            .pointerInput(item.bitmap) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    onTransform(pan, zoom)
                 }
             }
     ) {
         drawRect(ComposeColor.White)
-        val baseScale = min(size.width / bitmap.width, size.height / bitmap.height)
-        val drawScale = baseScale * scale
-        val w = bitmap.width * drawScale
-        val h = bitmap.height * drawScale
-        val left = (size.width - w) / 2f + offsetX * size.width
-        val top = (size.height - h) / 2f + offsetY * size.height
-        drawImage(
-            image = image,
-            dstOffset = IntOffset(left.toInt(), top.toInt()),
-            dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
-        )
-        strokes.forEach { stroke ->
-            stroke.zipWithNext().forEach { (a, b) ->
-                drawLine(
-                    color = ComposeColor.Black,
-                    start = Offset(a.x * size.width, a.y * size.height),
-                    end = Offset(b.x * size.width, b.y * size.height),
-                    strokeWidth = 3.dp.toPx()
-                )
-            }
+        val baseScale = maxOf(size.width / item.bitmap.width, size.height / item.bitmap.height)
+        val drawScale = baseScale * item.scale
+        val w = item.bitmap.width * drawScale
+        val h = item.bitmap.height * drawScale
+        val left = (size.width - w) / 2f + item.offsetX * size.width
+        val top = (size.height - h) / 2f + item.offsetY * size.height
+        clipRect {
+            drawImage(
+                image = image,
+                dstOffset = IntOffset(left.toInt(), top.toInt()),
+                dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
+            )
         }
+        drawRect(
+            color = ComposeColor(0xFF2196F3),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+        )
     }
 }
 
-private fun renderEditedImage(
-    source: Bitmap,
-    scale: Float,
-    offsetX: Float,
-    offsetY: Float,
-    strokes: List<List<Offset>>
-): Bitmap {
-    val width = PRINTER_WIDTH
-    val height = 576
-    val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+private fun renderEditedImages(items: List<EditableImage>): Bitmap {
+    val height = (items.size * IMAGE_FRAME_HEIGHT + (items.size - 1).coerceAtLeast(0) * IMAGE_GAP)
+        .coerceAtLeast(1)
+    val result = Bitmap.createBitmap(PRINTER_WIDTH, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(result)
     canvas.drawColor(Color.WHITE)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    val baseScale = min(width.toFloat() / source.width, height.toFloat() / source.height)
-    val drawScale = baseScale * scale
-    val w = source.width * drawScale
-    val h = source.height * drawScale
-    val left = (width - w) / 2f + offsetX * width
-    val top = (height - h) / 2f + offsetY * height
-    canvas.drawBitmap(source, null, RectF(left, top, left + w, top + h), paint)
-    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
-        style = Paint.Style.STROKE
-        strokeWidth = 3f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    strokes.forEach { stroke ->
-        stroke.zipWithNext().forEach { (a, b) ->
-            canvas.drawLine(a.x * width, a.y * height, b.x * width, b.y * height, linePaint)
-        }
+    items.forEachIndexed { index, item ->
+        val topBase = index * (IMAGE_FRAME_HEIGHT + IMAGE_GAP)
+        val baseScale = maxOf(
+            PRINTER_WIDTH.toFloat() / item.bitmap.width,
+            IMAGE_FRAME_HEIGHT.toFloat() / item.bitmap.height
+        )
+        val drawScale = baseScale * item.scale
+        val w = item.bitmap.width * drawScale
+        val h = item.bitmap.height * drawScale
+        val left = (PRINTER_WIDTH - w) / 2f + item.offsetX * PRINTER_WIDTH
+        val top = topBase + (IMAGE_FRAME_HEIGHT - h) / 2f + item.offsetY * IMAGE_FRAME_HEIGHT
+        canvas.save()
+        canvas.clipRect(0f, topBase.toFloat(), PRINTER_WIDTH.toFloat(), (topBase + IMAGE_FRAME_HEIGHT).toFloat())
+        canvas.drawBitmap(item.bitmap, null, RectF(left, top, left + w, top + h), paint)
+        canvas.restore()
     }
     return result
 }
