@@ -579,19 +579,26 @@ private fun EasyPrintScreen(
                                     onSelect = { selectedImage = it },
                                     onMove = { index, dx, dy, snapGrid ->
                                         val old = editorImages[index]
-                                        var nextX = old.centerX + dx
-                                        var nextY = (old.centerY + dy).coerceAtLeast(old.height / 2f + 12f)
+                                        val radians = Math.toRadians(old.rotation.toDouble())
+                                        val halfWidth = (kotlin.math.abs(old.width * kotlin.math.cos(radians)) +
+                                            kotlin.math.abs(old.height * kotlin.math.sin(radians))).toFloat() / 2f
+                                        val halfHeight = (kotlin.math.abs(old.width * kotlin.math.sin(radians)) +
+                                            kotlin.math.abs(old.height * kotlin.math.cos(radians))).toFloat() / 2f
+                                        var nextX = (old.centerX + dx).coerceIn(
+                                            halfWidth + 12f, PRINTER_WIDTH - halfWidth - 12f
+                                        )
+                                        var nextY = (old.centerY + dy).coerceAtLeast(halfHeight + 12f)
                                         if (snapGrid) {
                                             val currentHeight = compositionHeight(editorImages).toFloat()
                                             val xTargets = listOf(
-                                                old.width / 2f + 12f,
+                                                halfWidth + 12f,
                                                 PRINTER_WIDTH / 2f,
-                                                PRINTER_WIDTH - old.width / 2f - 12f
+                                                PRINTER_WIDTH - halfWidth - 12f
                                             )
                                             val yTargets = listOf(
-                                                old.height / 2f + 12f,
+                                                halfHeight + 12f,
                                                 currentHeight / 2f,
-                                                currentHeight - old.height / 2f - 12f
+                                                currentHeight - halfHeight - 12f
                                             )
                                             xTargets.minByOrNull { kotlin.math.abs(it - nextX) }
                                                 ?.takeIf { kotlin.math.abs(it - nextX) <= 10f }?.let { nextX = it }
