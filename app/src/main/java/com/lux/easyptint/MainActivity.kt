@@ -27,16 +27,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,6 +67,19 @@ import java.util.UUID
 private const val PRINTER_WIDTH = 384
 private const val PREFS_NAME = "easyprint_settings"
 private const val PREF_LAST_MAC = "last_printer_mac"
+private const val PREF_DARK_MODE = "dark_mode"
+private const val PREF_ACCENT = "accent_index"
+
+private val accentColors = listOf(
+    ComposeColor(0xFF10A37F),
+    ComposeColor(0xFF3B82F6),
+    ComposeColor(0xFF8B5CF6),
+    ComposeColor(0xFFEC4899),
+    ComposeColor(0xFFF97316),
+    ComposeColor(0xFF14B8A6),
+    ComposeColor(0xFFEAB308)
+)
+private val accentNames = listOf("Зелёный", "Синий", "Фиолетовый", "Розовый", "Оранжевый", "Бирюзовый", "Жёлтый")
 private val SPP_UUID: UUID =
     UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
@@ -74,17 +95,48 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    EasyPrintScreen()
-                }
-            }
+            EasyPrintApp()
         }
     }
 }
 
 @Composable
-private fun EasyPrintScreen() {
+private fun EasyPrintApp() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences(PREFS_NAME, 0) }
+    var darkMode by remember { mutableStateOf(prefs.getBoolean(PREF_DARK_MODE, true)) }
+    var accentIndex by remember { mutableStateOf(prefs.getInt(PREF_ACCENT, 0).coerceIn(accentColors.indices)) }
+    val accent = accentColors[accentIndex]
+    val colors = if (darkMode) {
+        darkColorScheme(primary = accent, secondary = accent)
+    } else {
+        lightColorScheme(primary = accent, secondary = accent)
+    }
+    MaterialTheme(colorScheme = colors) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            EasyPrintScreen(
+                darkMode = darkMode,
+                accentIndex = accentIndex,
+                onDarkModeChange = {
+                    darkMode = it
+                    prefs.edit().putBoolean(PREF_DARK_MODE, it).apply()
+                },
+                onAccentChange = {
+                    accentIndex = it
+                    prefs.edit().putInt(PREF_ACCENT, it).apply()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EasyPrintScreen(
+    darkMode: Boolean,
+    accentIndex: Int,
+    onDarkModeChange: (Boolean) -> Unit,
+    onAccentChange: (Int) -> Unit
+) {
     val context = LocalContext.current
     val activity = context as Activity
     val adapter = remember { BluetoothAdapter.getDefaultAdapter() }
@@ -108,6 +160,7 @@ private fun EasyPrintScreen() {
     var alignment by remember { mutableStateOf(PrintAlignment.CENTER) }
     var busy by remember { mutableStateOf(false) }
     var autoConnectAttempted by remember { mutableStateOf(false) }
+    var showAppearance by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -263,11 +316,20 @@ private fun EasyPrintScreen() {
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("EasyPrint", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text(
-                if (page == AppPage.PRINT) "Печать текста" else "Bluetooth-подключение",
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("EasyPrint", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (page == AppPage.PRINT) "Простой редактор печати" else "Управление принтером",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(onClick = { showAppearance = true }) { Text("⚙") }
+            }
 
             if (page == AppPage.CONNECTION) {
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -316,18 +378,13 @@ private fun EasyPrintScreen() {
                 }
             } else {
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Принтер", fontWeight = FontWeight.Bold)
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text("Ваш текст", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            if (socket?.isConnected == true) "Подключено: ${connectedDevice?.let { safeDeviceName(it) } ?: "принтер"}"
-                            else "Нет подключения"
+                            "Введите содержимое, настройте вид и отправьте на принтер.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        OutlinedButton(
-                            onClick = { page = AppPage.CONNECTION },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Перейти к подключению") }
-                        HorizontalDivider()
-                        Text("Текст для печати", fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = textToPrint,
                             onValueChange = { if (it.length <= 4000) textToPrint = it },
@@ -336,7 +393,8 @@ private fun EasyPrintScreen() {
                             label = { Text("Текст") },
                             placeholder = { Text("Введите текст…") }
                         )
-                        Text("Размер: ${fontSize.toInt()} px")
+                        Text("Размер шрифта", fontWeight = FontWeight.Medium)
+                        Text("${fontSize.toInt()} px", color = MaterialTheme.colorScheme.primary)
                         Slider(
                             value = fontSize,
                             onValueChange = { fontSize = it },
@@ -366,13 +424,63 @@ private fun EasyPrintScreen() {
                     }
                 }
                 Text(
-                    "Печать выполняется растровым изображением шириной 384 точки.",
+                    "384 точки · Монохромная печать",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    if (showAppearance) {
+        AlertDialog(
+            onDismissRequest = { showAppearance = false },
+            title = { Text("Оформление") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Тёмная тема", fontWeight = FontWeight.Medium)
+                            Text("Светлая или тёмная палитра", fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = darkMode, onCheckedChange = onDarkModeChange)
+                    }
+                    HorizontalDivider()
+                    Text("Основной цвет", fontWeight = FontWeight.Medium)
+                    Text("Выберите акцентный цвет интерфейса.",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        accentColors.indices.chunked(4).forEach { group ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                group.forEach { index ->
+                                    Button(
+                                        onClick = { onAccentChange(index) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = accentColors[index],
+                                            contentColor = ComposeColor.White
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(if (accentIndex == index) "✓" else "●")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text("Выбран: ${accentNames[accentIndex]}",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAppearance = false }) { Text("Готово") }
+            }
+        )
     }
 }
 
