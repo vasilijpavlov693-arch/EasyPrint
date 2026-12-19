@@ -7,6 +7,8 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -17,7 +19,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,17 +53,26 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.min
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -107,9 +121,16 @@ private fun EasyPrintApp() {
     var accentIndex by remember { mutableStateOf(prefs.getInt(PREF_ACCENT, 0).coerceIn(accentColors.indices)) }
     val accent = accentColors[accentIndex]
     val colors = if (darkMode) {
-        darkColorScheme(primary = accent, secondary = accent)
+        darkColorScheme(
+            primary = accent, onPrimary = ComposeColor.White,
+            secondary = accent, onSecondary = ComposeColor.White,
+            tertiary = accent, onTertiary = ComposeColor.White
+        )
     } else {
-        lightColorScheme(primary = accent, secondary = accent)
+        lightColorScheme(
+            primary = accent, onPrimary = ComposeColor.White,
+            secondary = accent, onSecondary = ComposeColor.White,
+            tertiary = accent, onTertiary = ComposeColor.White
     }
     MaterialTheme(colorScheme = colors) {
         Surface(modifier = Modifier.fillMaxSize()) {
@@ -160,6 +181,32 @@ private fun EasyPrintScreen(
     var busy by remember { mutableStateOf(false) }
     var autoConnectAttempted by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
+    var printMode by remember { mutableStateOf("Текст") }
+    var imageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var imageScale by remember { mutableStateOf(1f) }
+    var imageOffsetX by remember { mutableStateOf(0f) }
+    var imageOffsetY by remember { mutableStateOf(0f) }
+    val drawingStrokes = remember { mutableStateListOf<List<Offset>>() }
+    var drawingEnabled by remember { mutableStateOf(false) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    imageBitmap = BitmapFactory.decodeStream(stream)
+                }
+                imageScale = 1f
+                imageOffsetX = 0f
+                imageOffsetY = 0f
+                drawingStrokes.clear()
+                status = if (imageBitmap != null) "Изображение загружено" else "Не удалось открыть изображение"
+            } catch (e: Exception) {
+                status = "Ошибка открытия изображения: ${e.message}"
+            }
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -234,6 +281,42 @@ private fun EasyPrintScreen(
         socket = null
         connectedDevice = null
         status = "Отключено"
+    }
+
+    fun printImageNow() {
+        val activeSocket = socket
+        val source = imageBitmap
+        if (activeSocket == null || !activeSocket.isConnected) {
+            status = "Сначала подключитесь к принтеру"
+            page = AppPage.CONNECTION
+            return
+        }
+        if (source == null) {
+            status = "Сначала выберите изображение"
+            return
+        }
+        busy = true
+        status = "Подготовка изображения…"
+        val scale = imageScale
+        val offsetX = imageOffsetX
+        val offsetY = imageOffsetY
+        val strokes = drawingStrokes.map { it.toList() }
+        Thread {
+            try {
+                val bitmap = renderEditedImage(source, scale, offsetX, offsetY, strokes)
+                val data = bitmapToEscPos(bitmap)
+                activeSocket.outputStream.apply { write(data); flush() }
+                activity.runOnUiThread {
+                    status = "Изображение отправлено на печать"
+                    busy = false
+                }
+            } catch (e: Exception) {
+                activity.runOnUiThread {
+                    status = "Ошибка печати: ${e.message ?: e.javaClass.simpleName}"
+                    busy = false
+                }
+            }
+        }.start()
     }
 
     fun printNow() {
@@ -376,49 +459,126 @@ private fun EasyPrintScreen(
                     }
                 }
             } else {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("Ваш текст", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Введите содержимое, настройте вид и отправьте на принтер.",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = textToPrint,
-                            onValueChange = { if (it.length <= 4000) textToPrint = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 5,
-                            label = { Text("Текст") },
-                            placeholder = { Text("Введите текст…") }
-                        )
-                        Text("Размер шрифта", fontWeight = FontWeight.Medium)
-                        Text("${fontSize.toInt()} px", color = MaterialTheme.colorScheme.primary)
-                        Slider(
-                            value = fontSize,
-                            onValueChange = { fontSize = it },
-                            valueRange = 18f..56f
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = bold, onCheckedChange = { bold = it })
-                            Text("Жирный шрифт")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Текст", "Изображение").forEach { mode ->
+                        if (printMode == mode) {
+                            Button(onClick = { printMode = mode }, modifier = Modifier.weight(1f)) { Text(mode) }
+                        } else {
+                            OutlinedButton(onClick = { printMode = mode }, modifier = Modifier.weight(1f)) { Text(mode) }
                         }
-                        Text("Выравнивание")
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PrintAlignment.entries.forEach { option ->
-                                if (alignment == option) {
-                                    Button(onClick = { alignment = option }) { Text(option.title) }
-                                } else {
-                                    OutlinedButton(onClick = { alignment = option }) { Text(option.title) }
+                    }
+                }
+                if (printMode == "Текст") {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text("Ваш текст", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Введите содержимое, настройте вид и отправьте на принтер.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = textToPrint,
+                                onValueChange = { if (it.length <= 4000) textToPrint = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 5,
+                                label = { Text("Текст") },
+                                placeholder = { Text("Введите текст…") }
+                            )
+                            Text("Размер шрифта", fontWeight = FontWeight.Medium)
+                            Text("${fontSize.toInt()} px", color = MaterialTheme.colorScheme.primary)
+                            Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 18f..56f)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = bold, onCheckedChange = { bold = it })
+                                Text("Жирный шрифт")
+                            }
+                            Text("Выравнивание")
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PrintAlignment.entries.forEach { option ->
+                                    if (alignment == option) {
+                                        Button(onClick = { alignment = option }) { Text(option.title) }
+                                    } else {
+                                        OutlinedButton(onClick = { alignment = option }) { Text(option.title) }
+                                    }
                                 }
                             }
+                            Button(
+                                onClick = { printNow() },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = socket?.isConnected == true && !busy && textToPrint.isNotBlank()
+                            ) { Text(if (busy) "Подождите…" else "Напечатать") }
                         }
-                        Button(
-                            onClick = { printNow() },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = socket?.isConnected == true && !busy && textToPrint.isNotBlank()
-                        ) {
-                            Text(if (busy) "Подождите…" else "Напечатать")
+                    }
+                } else {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Редактор изображения", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Лист 384 × 576 точек. Масштаб меняет кадрирование, смещение задаёт расположение.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = { imagePicker.launch("image/*") },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (imageBitmap == null) "Выбрать изображение" else "Заменить изображение") }
+
+                            if (imageBitmap != null) {
+                                ImageEditorPreview(
+                                    bitmap = imageBitmap!!,
+                                    scale = imageScale,
+                                    offsetX = imageOffsetX,
+                                    offsetY = imageOffsetY,
+                                    strokes = drawingStrokes,
+                                    drawingEnabled = drawingEnabled,
+                                    onStroke = { point ->
+                                        if (drawingStrokes.isEmpty() || drawingStrokes.last().isNotEmpty()) {
+                                            drawingStrokes.add(listOf(point))
+                                        }
+                                    },
+                                    onDrag = { point ->
+                                        if (drawingStrokes.isNotEmpty()) {
+                                            val last = drawingStrokes.last()
+                                            drawingStrokes[drawingStrokes.lastIndex] = last + point
+                                        }
+                                    }
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = drawingEnabled, onCheckedChange = { drawingEnabled = it })
+                                    Text("Рисование поверх изображения")
+                                }
+                                Text("Кадрирование / масштаб: ${(imageScale * 100).toInt()}%")
+                                Slider(
+                                    value = imageScale,
+                                    onValueChange = { imageScale = it },
+                                    valueRange = 0.5f..2.5f
+                                )
+                                Text("Расположение по горизонтали")
+                                Slider(value = imageOffsetX, onValueChange = { imageOffsetX = it }, valueRange = -1f..1f)
+                                Text("Расположение по вертикали")
+                                Slider(value = imageOffsetY, onValueChange = { imageOffsetY = it }, valueRange = -1f..1f)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { drawingStrokes.clear() },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Очистить рисунок") }
+                                    OutlinedButton(
+                                        onClick = {
+                                            imageScale = 1f
+                                            imageOffsetX = 0f
+                                            imageOffsetY = 0f
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Сбросить кадр") }
+                                }
+                            } else {
+                                Text("Пока ничего не выбрано.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Button(
+                                onClick = { printImageNow() },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = socket?.isConnected == true && !busy && imageBitmap != null
+                            ) { Text(if (busy) "Подождите…" else "Напечатать изображение") }
                         }
                     }
                 }
@@ -481,6 +641,102 @@ private fun EasyPrintScreen(
             }
         )
     }
+}
+
+@Composable
+private fun ImageEditorPreview(
+    bitmap: Bitmap,
+    scale: Float,
+    offsetX: Float,
+    offsetY: Float,
+    strokes: List<List<Offset>>,
+    drawingEnabled: Boolean,
+    onStroke: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit
+) {
+    val image = remember(bitmap) { bitmap.asImageBitmap() }
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(2f / 3f)
+            .pointerInput(drawingEnabled) {
+                if (drawingEnabled) {
+                    detectDragGestures(
+                        onDragStart = { point ->
+                            onStroke(Offset(
+                                (point.x / size.width).coerceIn(0f, 1f),
+                                (point.y / size.height).coerceIn(0f, 1f)
+                            ))
+                        },
+                        onDrag = { change, _ ->
+                            val point = change.position
+                            onDrag(Offset(
+                                (point.x / size.width).coerceIn(0f, 1f),
+                                (point.y / size.height).coerceIn(0f, 1f)
+                            ))
+                        }
+                    )
+                }
+            }
+    ) {
+        drawRect(ComposeColor.White)
+        val baseScale = min(size.width / bitmap.width, size.height / bitmap.height)
+        val drawScale = baseScale * scale
+        val w = bitmap.width * drawScale
+        val h = bitmap.height * drawScale
+        val left = (size.width - w) / 2f + offsetX * size.width
+        val top = (size.height - h) / 2f + offsetY * size.height
+        drawImage(
+            image = image,
+            dstOffset = IntOffset(left.toInt(), top.toInt()),
+            dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
+        )
+        strokes.forEach { stroke ->
+            stroke.zipWithNext().forEach { (a, b) ->
+                drawLine(
+                    color = ComposeColor.Black,
+                    start = Offset(a.x * size.width, a.y * size.height),
+                    end = Offset(b.x * size.width, b.y * size.height),
+                    strokeWidth = 3.dp.toPx()
+                )
+            }
+        }
+    }
+}
+
+private fun renderEditedImage(
+    source: Bitmap,
+    scale: Float,
+    offsetX: Float,
+    offsetY: Float,
+    strokes: List<List<Offset>>
+): Bitmap {
+    val width = PRINTER_WIDTH
+    val height = 576
+    val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(result)
+    canvas.drawColor(Color.WHITE)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    val baseScale = min(width.toFloat() / source.width, height.toFloat() / source.height)
+    val drawScale = baseScale * scale
+    val w = source.width * drawScale
+    val h = source.height * drawScale
+    val left = (width - w) / 2f + offsetX * width
+    val top = (height - h) / 2f + offsetY * height
+    canvas.drawBitmap(source, null, RectF(left, top, left + w, top + h), paint)
+    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    strokes.forEach { stroke ->
+        stroke.zipWithNext().forEach { (a, b) ->
+            canvas.drawLine(a.x * width, a.y * height, b.x * width, b.y * height, linePaint)
+        }
+    }
+    return result
 }
 
 private fun safeDeviceName(device: BluetoothDevice): String {
