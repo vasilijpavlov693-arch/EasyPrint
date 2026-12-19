@@ -205,8 +205,11 @@ private fun EasyPrintScreen(
     var cropSource by remember { mutableStateOf<Bitmap?>(null) }
     var cropZoom by remember { mutableStateOf(1f) }
     var cropPan by remember { mutableStateOf(Offset.Zero) }
-    var cropWidth by remember { mutableStateOf(0.82f) }
-    var cropHeight by remember { mutableStateOf(0.82f) }
+    var cropLeft by remember { mutableStateOf(0.09f) }
+    var cropTop by remember { mutableStateOf(0.09f) }
+    var cropRight by remember { mutableStateOf(0.91f) }
+    var cropBottom by remember { mutableStateOf(0.91f) }
+    var snapRotation by remember { mutableStateOf(true) }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -218,8 +221,10 @@ private fun EasyPrintScreen(
                 }
                 cropZoom = 1f
                 cropPan = Offset.Zero
-                cropWidth = 0.82f
-                cropHeight = 0.82f
+                cropLeft = 0.09f
+                cropTop = 0.09f
+                cropRight = 0.91f
+                cropBottom = 0.91f
             } catch (e: Exception) {
                 status = "Ошибка открытия изображения: ${e.message}"
             }
@@ -392,14 +397,32 @@ private fun EasyPrintScreen(
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                AppPage.entries.forEach { destination ->
-                    NavigationBarItem(
-                        selected = page == destination,
-                        onClick = { page = destination },
-                        icon = { Text(if (destination == AppPage.PRINT) "🖨" else "🔗") },
-                        label = { Text(destination.title) }
-                    )
+            Column {
+                if (page == AppPage.PRINT && printMode == "Изображение") {
+                    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Привязка поворота", fontWeight = FontWeight.Medium)
+                                Text(if (snapRotation) "Шаг 15°" else "Свободный угол",
+                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = snapRotation, onCheckedChange = { snapRotation = it })
+                        }
+                    }
+                }
+                NavigationBar {
+                    AppPage.entries.forEach { destination ->
+                        NavigationBarItem(
+                            selected = page == destination,
+                            onClick = { page = destination },
+                            icon = { Text(if (destination == AppPage.PRINT) "🖨" else "🔗") },
+                            label = { Text(destination.title) }
+                        )
+                    }
                 }
             }
         }
@@ -527,8 +550,10 @@ private fun EasyPrintScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Холст композиции", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Text("Добавляйте изображения по одному. Перед добавлением можно кадрировать. На холсте объекты можно двигать, масштабировать, вращать и накладывать друг на друга.",
-                                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Каждое изображение остаётся отдельным объектом. Выберите его касанием, затем используйте три управляющих угла.",
+                                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Button(onClick = { imagePicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
                                 Text("Добавить изображение")
                             }
@@ -539,41 +564,51 @@ private fun EasyPrintScreen(
                                 CompositionCanvas(
                                     items = editorImages,
                                     selectedIndex = selectedImage,
+                                    snapTo15 = snapRotation,
                                     onSelect = { selectedImage = it },
-                                    onResize = { index, dx, dy ->
+                                    onMove = { index, dx, dy ->
                                         val old = editorImages[index]
                                         editorImages[index] = old.copy(
-                                            centerX = old.centerX + dx / 2f,
-                                            centerY = (old.centerY + dy / 2f).coerceAtLeast((old.height + dy) / 2f + 12f),
-                                            width = (old.width + dx).coerceIn(24f, 1600f),
-                                            height = (old.height + dy).coerceIn(24f, 3000f)
+                                            centerX = old.centerX + dx,
+                                            centerY = (old.centerY + dy).coerceAtLeast(old.height / 2f + 12f)
                                         )
                                     },
-                                    onTransform = { index, pan, zoom, rotation ->
+                                    onResize = { index, dx, dy, signX, signY ->
                                         val old = editorImages[index]
+                                        val localDx = dx
+                                        val localDy = dy
+                                        val newWidth = (old.width + signX * localDx).coerceIn(24f, 1600f)
+                                        val newHeight = (old.height + signY * localDy).coerceIn(24f, 5000f)
+                                        val appliedLocalX = signX * (newWidth - old.width)
+                                        val appliedLocalY = signY * (newHeight - old.height)
+                                        val radians = Math.toRadians(old.rotation.toDouble())
+                                        val worldDx = (appliedLocalX * kotlin.math.cos(radians) -
+                                            appliedLocalY * kotlin.math.sin(radians)) / 2f
+                                        val worldDy = (appliedLocalX * kotlin.math.sin(radians) +
+                                            appliedLocalY * kotlin.math.cos(radians)) / 2f
                                         editorImages[index] = old.copy(
-                                            centerX = old.centerX + pan.x,
-                                            centerY = (old.centerY + pan.y).coerceAtLeast(old.height / 2f + 12f),
-                                            width = (old.width * zoom).coerceIn(24f, 1200f),
-                                            height = (old.height * zoom).coerceIn(24f, 2400f),
-                                            rotation = old.rotation + rotation
+                                            centerX = old.centerX + worldDx,
+                                            centerY = (old.centerY + worldDy).coerceAtLeast(newHeight / 2f + 12f),
+                                            width = newWidth,
+                                            height = newHeight
                                         )
+                                    },
+                                    onRotate = { index, angle ->
+                                        editorImages[index] = editorImages[index].copy(rotation = angle)
                                     }
                                 )
                                 if (selectedImage in editorImages.indices) {
                                     val selected = editorImages[selectedImage]
-                                    Text("Объект ${selectedImage + 1} · ${selected.rotation.roundToInt()}°")
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = {
-                                            editorImages[selectedImage] = selected.copy(rotation = selected.rotation - 15f)
-                                        }, modifier = Modifier.weight(1f)) { Text("↶ −15°") }
-                                        OutlinedButton(onClick = {
-                                            editorImages[selectedImage] = selected.copy(rotation = selected.rotation + 15f)
-                                        }, modifier = Modifier.weight(1f)) { Text("+15° ↷") }
-                                        OutlinedButton(onClick = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Объект ${selectedImage + 1} · ${selected.rotation.roundToInt()}°")
+                                        TextButton(onClick = {
                                             editorImages.removeAt(selectedImage)
                                             selectedImage = -1
-                                        }, modifier = Modifier.weight(1f)) { Text("Удалить") }
+                                        }) { Text("Удалить") }
                                     }
                                 }
                             }
@@ -602,87 +637,150 @@ private fun EasyPrintScreen(
             title = { Text("Кадрирование") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Двигайте изображение одним пальцем, масштабируйте двумя. Размер рамки задаётся отдельно.")
+                    Text("Тяните за края или углы рамки. Внутри рамки двигайте изображение одним пальцем или масштабируйте двумя.")
                     Canvas(
                         modifier = Modifier.fillMaxWidth().aspectRatio(1f)
                             .pointerInput(source) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    cropPan += Offset(pan.x / size.width, pan.y / size.height)
-                                    cropZoom = (cropZoom * zoom).coerceIn(1f, 6f)
-                                }
-                            }
-                            .pointerInput(source, cropWidth, cropHeight) {
-                                var resizing = false
-                                detectDragGestures(
-                                    onDragStart = { point ->
-                                        val x = size.width * (1f + cropWidth) / 2f
-                                        val y = size.height * (1f + cropHeight) / 2f
-                                        resizing = kotlin.math.abs(point.x - x) < 48f &&
-                                            kotlin.math.abs(point.y - y) < 48f
-                                    },
-                                    onDrag = { change, amount ->
-                                        if (resizing) {
-                                            cropWidth = (cropWidth + amount.x / size.width * 2f).coerceIn(0.2f, 1f)
-                                            cropHeight = (cropHeight + amount.y / size.height * 2f).coerceIn(0.2f, 1f)
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val widthPx = size.width.toFloat()
+                                    val heightPx = size.height.toFloat()
+                                    val leftPx = cropLeft * widthPx
+                                    val rightPx = cropRight * widthPx
+                                    val topPx = cropTop * heightPx
+                                    val bottomPx = cropBottom * heightPx
+                                    val hit = 42f
+                                    val nearLeft = kotlin.math.abs(down.position.x - leftPx) <= hit &&
+                                        down.position.y in (topPx - hit)..(bottomPx + hit)
+                                    val nearRight = kotlin.math.abs(down.position.x - rightPx) <= hit &&
+                                        down.position.y in (topPx - hit)..(bottomPx + hit)
+                                    val nearTop = kotlin.math.abs(down.position.y - topPx) <= hit &&
+                                        down.position.x in (leftPx - hit)..(rightPx + hit)
+                                    val nearBottom = kotlin.math.abs(down.position.y - bottomPx) <= hit &&
+                                        down.position.x in (leftPx - hit)..(rightPx + hit)
+                                    val resizeLeft = nearLeft
+                                    val resizeRight = !nearLeft && nearRight
+                                    val resizeTop = nearTop
+                                    val resizeBottom = !nearTop && nearBottom
+                                    var previous = down.position
+                                    var previousCentroid = down.position
+                                    var previousSpan = 0f
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.size >= 2) {
+                                            val cx = pressed.map { it.position.x }.average().toFloat()
+                                            val cy = pressed.map { it.position.y }.average().toFloat()
+                                            var span = 0f
+                                            pressed.forEach {
+                                                val dx = it.position.x - cx
+                                                val dy = it.position.y - cy
+                                                span += kotlin.math.sqrt(dx * dx + dy * dy)
+                                            }
+                                            span /= pressed.size
+                                            if (previousSpan > 0f && span > 0f) {
+                                                cropZoom = (cropZoom * (span / previousSpan)).coerceIn(1f, 8f)
+                                            }
+                                            val panDelta = Offset(cx - previousCentroid.x, cy - previousCentroid.y)
+                                            cropPan += Offset(panDelta.x / widthPx, panDelta.y / heightPx)
+                                            previousCentroid = Offset(cx, cy)
+                                            previousSpan = span
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        } else if (pressed.size == 1) {
+                                            val change = pressed.first()
+                                            val delta = change.position - previous
+                                            if (resizeLeft || resizeRight || resizeTop || resizeBottom) {
+                                                val minSize = 0.12f
+                                                if (resizeLeft) cropLeft = (cropLeft + delta.x / widthPx).coerceIn(0f, cropRight - minSize)
+                                                if (resizeRight) cropRight = (cropRight + delta.x / widthPx).coerceIn(cropLeft + minSize, 1f)
+                                                if (resizeTop) cropTop = (cropTop + delta.y / heightPx).coerceIn(0f, cropBottom - minSize)
+                                                if (resizeBottom) cropBottom = (cropBottom + delta.y / heightPx).coerceIn(cropTop + minSize, 1f)
+                                            } else {
+                                                cropPan += Offset(delta.x / widthPx, delta.y / heightPx)
+                                            }
+                                            previous = change.position
+                                            previousCentroid = change.position
+                                            previousSpan = 0f
                                             change.consume()
                                         }
-                                    },
-                                    onDragEnd = { resizing = false },
-                                    onDragCancel = { resizing = false }
-                                )
+                                    } while (pressed.isNotEmpty())
+                                }
                             }
                     ) {
-                        val image = source.asImageBitmap()
-                        val base = max(size.width / source.width, size.height / source.height) * cropZoom
-                        val w = source.width * base
-                        val h = source.height * base
-                        val left = (size.width - w) / 2f + cropPan.x * size.width
-                        val top = (size.height - h) / 2f + cropPan.y * size.height
+                        val frameLeft = cropLeft * size.width
+                        val frameRight = cropRight * size.width
+                        val frameTop = cropTop * size.height
+                        val frameBottom = cropBottom * size.height
+                        val frameWidth = frameRight - frameLeft
+                        val frameHeight = frameBottom - frameTop
+                        val base = max(frameWidth / source.width, frameHeight / source.height) * cropZoom
+                        val imageWidth = source.width * base
+                        val imageHeight = source.height * base
+                        val rawLeft = (size.width - imageWidth) / 2f + cropPan.x * size.width
+                        val rawTop = (size.height - imageHeight) / 2f + cropPan.y * size.height
+                        val imageLeft = rawLeft.coerceIn(frameRight - imageWidth, frameLeft)
+                        val imageTop = rawTop.coerceIn(frameBottom - imageHeight, frameTop)
                         drawRect(ComposeColor(0xFFE5E7EB))
-                        drawImage(image, dstOffset = IntOffset(left.toInt(), top.toInt()),
-                            dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1)))
-                        val cw = size.width * cropWidth
-                        val ch = size.height * cropHeight
-                        val cx = (size.width - cw) / 2f
-                        val cy = (size.height - ch) / 2f
-                        drawRect(ComposeColor(0x99000000), Offset.Zero,
-                            androidx.compose.ui.geometry.Size(size.width, cy))
-                        drawRect(ComposeColor(0x99000000), Offset(0f, cy + ch),
-                            androidx.compose.ui.geometry.Size(size.width, size.height - cy - ch))
-                        drawRect(ComposeColor(0x99000000), Offset(0f, cy),
-                            androidx.compose.ui.geometry.Size(cx, ch))
-                        drawRect(ComposeColor(0x99000000), Offset(cx + cw, cy),
-                            androidx.compose.ui.geometry.Size(size.width - cx - cw, ch))
-                        drawRect(ComposeColor(0xFF1687FF), Offset(cx, cy),
-                            androidx.compose.ui.geometry.Size(cw, ch), style = Stroke(2.dp.toPx()))
+                        drawContext.canvas.save()
+                        drawContext.canvas.clipRect(frameLeft, frameTop, frameRight, frameBottom)
+                        drawImage(
+                            source.asImageBitmap(),
+                            dstOffset = IntOffset(imageLeft.toInt(), imageTop.toInt()),
+                            dstSize = IntSize(imageWidth.toInt().coerceAtLeast(1), imageHeight.toInt().coerceAtLeast(1))
+                        )
+                        drawContext.canvas.restore()
+                        drawRect(
+                            ComposeColor(0xFF1687FF),
+                            Offset(frameLeft, frameTop),
+                            androidx.compose.ui.geometry.Size(frameWidth, frameHeight),
+                            style = Stroke(2.dp.toPx())
+                        )
+                        val handleRadius = 7.dp.toPx()
+                        listOf(
+                            Offset(frameLeft, frameTop), Offset(frameRight, frameTop),
+                            Offset(frameLeft, frameBottom), Offset(frameRight, frameBottom)
+                        ).forEach { point ->
+                            drawCircle(ComposeColor.White, handleRadius, point)
+                            drawCircle(ComposeColor(0xFF1687FF), handleRadius, point, style = Stroke(2.dp.toPx()))
+                        }
+                        drawLine(ComposeColor(0xFF1687FF), Offset(frameLeft, (frameTop + frameBottom) / 2),
+                            Offset(frameRight, (frameTop + frameBottom) / 2), 1.dp.toPx(), alpha = 0.25f)
                     }
-                    Text("Ширина рамки")
-                    Slider(value = cropWidth, onValueChange = { cropWidth = it }, valueRange = 0.2f..1f)
-                    Text("Высота рамки")
-                    Slider(value = cropHeight, onValueChange = { cropHeight = it }, valueRange = 0.2f..1f)
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    val viewSize = 1000f
-                    val base = max(viewSize / source.width, viewSize / source.height) * cropZoom
-                    val imageW = source.width * base
-                    val imageH = source.height * base
-                    val imageLeft = (viewSize - imageW) / 2f + cropPan.x * viewSize
-                    val imageTop = (viewSize - imageH) / 2f + cropPan.y * viewSize
-                    val frameW = viewSize * cropWidth
-                    val frameH = viewSize * cropHeight
-                    val sx = (((viewSize - frameW) / 2f - imageLeft) / base).toInt()
-                    val sy = (((viewSize - frameH) / 2f - imageTop) / base).toInt()
-                    val sw = (frameW / base).toInt().coerceIn(1, source.width)
-                    val sh = (frameH / base).toInt().coerceIn(1, source.height)
-                    val left = sx.coerceIn(0, source.width - sw)
-                    val top = sy.coerceIn(0, source.height - sh)
-                    val cropped = Bitmap.createBitmap(source, left, top, sw, sh)
-                    val objectHeight = PRINTER_WIDTH * (sh.toFloat() / sw)
+                    val viewWidth = 1000f
+                    val viewHeight = 1000f
+                    val frameLeft = cropLeft * viewWidth
+                    val frameRight = cropRight * viewWidth
+                    val frameTop = cropTop * viewHeight
+                    val frameBottom = cropBottom * viewHeight
+                    val frameWidth = frameRight - frameLeft
+                    val frameHeight = frameBottom - frameTop
+                    val base = max(frameWidth / source.width, frameHeight / source.height) * cropZoom
+                    val imageWidth = source.width * base
+                    val imageHeight = source.height * base
+                    val rawLeft = (viewWidth - imageWidth) / 2f + cropPan.x * viewWidth
+                    val rawTop = (viewHeight - imageHeight) / 2f + cropPan.y * viewHeight
+                    val imageLeft = rawLeft.coerceIn(frameRight - imageWidth, frameLeft)
+                    val imageTop = rawTop.coerceIn(frameBottom - imageHeight, frameTop)
+                    val sourceLeft = ((frameLeft - imageLeft) / base).toInt().coerceIn(0, source.width - 1)
+                    val sourceTop = ((frameTop - imageTop) / base).toInt().coerceIn(0, source.height - 1)
+                    val sourceRight = ((frameRight - imageLeft) / base).toInt().coerceIn(sourceLeft + 1, source.width)
+                    val sourceBottom = ((frameBottom - imageTop) / base).toInt().coerceIn(sourceTop + 1, source.height)
+                    val cropped = Bitmap.createBitmap(
+                        source, sourceLeft, sourceTop,
+                        sourceRight - sourceLeft, sourceBottom - sourceTop
+                    )
+                    val objectHeight = PRINTER_WIDTH * (cropped.height.toFloat() / cropped.width)
                     val bottom = if (editorImages.isEmpty()) 12f else compositionHeight(editorImages).toFloat()
-                    editorImages.add(EditableImage(cropped, PRINTER_WIDTH / 2f,
-                        bottom + objectHeight / 2f, PRINTER_WIDTH.toFloat(), objectHeight))
+                    editorImages.add(
+                        EditableImage(
+                            cropped, PRINTER_WIDTH / 2f,
+                            bottom + objectHeight / 2f, PRINTER_WIDTH.toFloat(), objectHeight
+                        )
+                    )
                     selectedImage = editorImages.lastIndex
                     cropSource = null
                 }) { Text("Добавить на холст") }
@@ -746,71 +844,108 @@ private fun EasyPrintScreen(
 private fun CompositionCanvas(
     items: List<EditableImage>,
     selectedIndex: Int,
+    snapTo15: Boolean,
     onSelect: (Int) -> Unit,
-    onResize: (Int, Float, Float) -> Unit,
-    onTransform: (Int, Offset, Float, Float) -> Unit
+    onMove: (Int, Float, Float) -> Unit,
+    onResize: (Int, Float, Float, Float, Float) -> Unit,
+    onRotate: (Int, Float) -> Unit
 ) {
     val canvasHeight = compositionHeight(items).coerceAtLeast(160)
     Canvas(
         modifier = Modifier.fillMaxWidth()
             .aspectRatio(PRINTER_WIDTH.toFloat() / canvasHeight.toFloat())
             .pointerInput(items, selectedIndex) {
-                detectTransformGestures { centroid, pan, zoom, rotation ->
-                    val px = centroid.x * PRINTER_WIDTH / size.width
-                    val py = centroid.y * canvasHeight / size.height
-                    val hit = items.indices.reversed().firstOrNull { i ->
-                        val item = items[i]
-                        kotlin.math.abs(px - item.centerX) <= item.width / 2f &&
-                            kotlin.math.abs(py - item.centerY) <= item.height / 2f
+                detectTapGestures { point ->
+                    val px = point.x * PRINTER_WIDTH / size.width
+                    val py = point.y * canvasHeight / size.height
+                    val hit = items.indices.reversed().firstOrNull { index ->
+                        val item = items[index]
+                        val radians = Math.toRadians((-item.rotation).toDouble())
+                        val dx = px - item.centerX
+                        val dy = py - item.centerY
+                        val localX = dx * kotlin.math.cos(radians) - dy * kotlin.math.sin(radians)
+                        val localY = dx * kotlin.math.sin(radians) + dy * kotlin.math.cos(radians)
+                        kotlin.math.abs(localX) <= item.width / 2f &&
+                            kotlin.math.abs(localY) <= item.height / 2f
                     }
-                    val index = hit ?: -1
-                    if (index >= 0) {
-                        onSelect(index)
-                        onTransform(index,
-                            Offset(pan.x * PRINTER_WIDTH / size.width, pan.y * canvasHeight / size.height),
-                            zoom, rotation)
-                    }
+                    if (hit != null) onSelect(hit) else onSelect(-1)
                 }
             }
-            .pointerInput(items, selectedIndex) {
-                var resizeIndex = -1
-                var directionX = 1f
-                var directionY = 1f
+            .pointerInput(items, selectedIndex, snapTo15) {
+                var active = "none"
+                var startPointerAngle = 0f
+                var startRotation = 0f
+                var activeIndex = -1
                 detectDragGestures(
                     onDragStart = { point ->
-                        val px = point.x * PRINTER_WIDTH / size.width
-                        val py = point.y * canvasHeight / size.height
-                        resizeIndex = -1
-                        if (selectedIndex in items.indices) {
-                            val item = items[selectedIndex]
-                            val corners = listOf(
-                                Triple(item.centerX - item.width / 2f, item.centerY - item.height / 2f, -1f to -1f),
-                                Triple(item.centerX + item.width / 2f, item.centerY - item.height / 2f, 1f to -1f),
-                                Triple(item.centerX - item.width / 2f, item.centerY + item.height / 2f, -1f to 1f),
-                                Triple(item.centerX + item.width / 2f, item.centerY + item.height / 2f, 1f to 1f)
-                            )
-                            val corner = corners.firstOrNull {
-                                kotlin.math.abs(px - it.first) < 42f && kotlin.math.abs(py - it.second) < 42f
+                        active = "none"
+                        activeIndex = selectedIndex
+                        if (activeIndex in items.indices) {
+                            val item = items[activeIndex]
+                            val px = point.x * PRINTER_WIDTH / size.width
+                            val py = point.y * canvasHeight / size.height
+                            val radians = Math.toRadians(item.rotation.toDouble())
+                            fun corner(localX: Float, localY: Float): Offset {
+                                return Offset(
+                                    item.centerX + (localX * kotlin.math.cos(radians) - localY * kotlin.math.sin(radians)).toFloat(),
+                                    item.centerY + (localX * kotlin.math.sin(radians) + localY * kotlin.math.cos(radians)).toFloat()
+                                )
                             }
-                            if (corner != null) {
-                                resizeIndex = selectedIndex
-                                directionX = corner.third.first
-                                directionY = corner.third.second
+                            val handles = listOf(
+                                Triple("resize", corner(-item.width / 2f, -item.height / 2f), -1f to -1f),
+                                Triple("rotate", corner(item.width / 2f, -item.height / 2f), 1f to -1f),
+                                Triple("move", corner(-item.width / 2f, item.height / 2f), -1f to 1f)
+                            )
+                            val found = handles.firstOrNull {
+                                val hx = it.second.x * size.width / PRINTER_WIDTH
+                                val hy = it.second.y * size.height / canvasHeight
+                                val dx = point.x - hx
+                                val dy = point.y - hy
+                                kotlin.math.sqrt(dx * dx + dy * dy) <= 30.dp.toPx()
+                            }
+                            if (found != null) {
+                                active = found.first
+                                if (active == "rotate") {
+                                    startPointerAngle = Math.toDegrees(
+                                        kotlin.math.atan2((py - item.centerY).toDouble(), (px - item.centerX).toDouble())
+                                    ).toFloat()
+                                    startRotation = item.rotation
+                                }
                             }
                         }
                     },
                     onDrag = { change, amount ->
-                        if (resizeIndex in items.indices) {
-                            onResize(
-                                resizeIndex,
-                                amount.x * PRINTER_WIDTH / size.width * directionX,
-                                amount.y * canvasHeight / size.height * directionY
-                            )
+                        if (activeIndex in items.indices && active != "none") {
+                            val dx = amount.x * PRINTER_WIDTH / size.width
+                            val dy = amount.y * canvasHeight / size.height
+                            val item = items[activeIndex]
+                            when (active) {
+                                "move" -> onMove(activeIndex, dx, dy)
+                                "resize" -> {
+                                    val radians = Math.toRadians((-item.rotation).toDouble())
+                                    val localDx = (dx * kotlin.math.cos(radians) - dy * kotlin.math.sin(radians)).toFloat()
+                                    val localDy = (dx * kotlin.math.sin(radians) + dy * kotlin.math.cos(radians)).toFloat()
+                                    onResize(activeIndex, localDx, localDy, -1f, -1f)
+                                }
+                                "rotate" -> {
+                                    val px = change.position.x * PRINTER_WIDTH / size.width
+                                    val py = change.position.y * canvasHeight / size.height
+                                    val current = Math.toDegrees(
+                                        kotlin.math.atan2((py - item.centerY).toDouble(), (px - item.centerX).toDouble())
+                                    ).toFloat()
+                                    var delta = current - startPointerAngle
+                                    while (delta > 180f) delta -= 360f
+                                    while (delta < -180f) delta += 360f
+                                    val raw = startRotation + delta
+                                    val result = if (snapTo15) (raw / 15f).roundToInt() * 15f else raw
+                                    onRotate(activeIndex, result)
+                                }
+                            }
                             change.consume()
                         }
                     },
-                    onDragEnd = { resizeIndex = -1 },
-                    onDragCancel = { resizeIndex = -1 }
+                    onDragEnd = { active = "none"; activeIndex = -1 },
+                    onDragCancel = { active = "none"; activeIndex = -1 }
                 )
             }
     ) {
@@ -818,22 +953,41 @@ private fun CompositionCanvas(
         val sx = size.width / PRINTER_WIDTH
         val sy = size.height / canvasHeight
         items.forEachIndexed { index, item ->
-            val image = item.bitmap.asImageBitmap()
             val left = (item.centerX - item.width / 2f) * sx
             val top = (item.centerY - item.height / 2f) * sy
             val w = item.width * sx
             val h = item.height * sy
             withTransform({ rotate(item.rotation, Offset(left + w / 2f, top + h / 2f)) }) {
-                drawImage(image, dstOffset = IntOffset(left.toInt(), top.toInt()),
-                    dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1)))
+                drawImage(
+                    item.bitmap.asImageBitmap(),
+                    dstOffset = IntOffset(left.toInt(), top.toInt()),
+                    dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
+                )
                 if (index == selectedIndex) {
-                    drawRect(ComposeColor(0xFF1687FF), Offset(left, top),
-                        androidx.compose.ui.geometry.Size(w, h), style = Stroke(2.dp.toPx()))
-                    val r = 7.dp.toPx()
-                    listOf(Offset(left, top), Offset(left + w, top),
-                        Offset(left, top + h), Offset(left + w, top + h)).forEach {
-                        drawCircle(ComposeColor.White, r, it)
-                        drawCircle(ComposeColor(0xFF1687FF), r, it, style = Stroke(2.dp.toPx()))
+                    drawRect(
+                        ComposeColor(0xFF1687FF), Offset(left, top),
+                        androidx.compose.ui.geometry.Size(w, h), style = Stroke(2.dp.toPx())
+                    )
+                    val radius = 13.dp.toPx()
+                    val handles = listOf(
+                        Triple(Offset(left, top), "↗↙", ComposeColor(0xFF2563EB)),
+                        Triple(Offset(left + w, top), "↻", ComposeColor(0xFF16A34A)),
+                        Triple(Offset(left, top + h), "✥", ComposeColor(0xFFD97706))
+                    )
+                    handles.forEach { (point, symbol, color) ->
+                        drawCircle(ComposeColor.White, radius + 2.dp.toPx(), point)
+                        drawCircle(color, radius, point)
+                        drawContext.canvas.nativeCanvas.drawText(
+                            symbol,
+                            point.x,
+                            point.y + 5.dp.toPx(),
+                            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                this.color = android.graphics.Color.WHITE
+                                textSize = 14.dp.toPx()
+                                textAlign = Paint.Align.CENTER
+                                typeface = Typeface.DEFAULT_BOLD
+                            }
+                        )
                     }
                 }
             }
@@ -843,13 +997,16 @@ private fun CompositionCanvas(
 
 private fun compositionHeight(items: List<EditableImage>): Int {
     if (items.isEmpty()) return 384
-    val bottom = items.maxOf { item ->
+    val bounds = items.map { item ->
         val angle = Math.toRadians(item.rotation.toDouble())
         val rotatedHeight = kotlin.math.abs(item.width * kotlin.math.sin(angle)) +
             kotlin.math.abs(item.height * kotlin.math.cos(angle))
-        item.centerY + rotatedHeight / 2f
+        val rotatedWidth = kotlin.math.abs(item.width * kotlin.math.cos(angle)) +
+            kotlin.math.abs(item.height * kotlin.math.sin(angle))
+        (item.centerY - rotatedHeight / 2f) to (item.centerY + rotatedHeight / 2f)
     }
-    val top = items.minOf { it.centerY - it.height / 2f }
+    val bottom = bounds.maxOf { it.second }
+    val top = bounds.minOf { it.first }
     return (bottom - min(0f, top) + 24f).toInt().coerceIn(1, 100000)
 }
 
