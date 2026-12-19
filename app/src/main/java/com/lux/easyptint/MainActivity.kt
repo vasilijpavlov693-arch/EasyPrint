@@ -34,6 +34,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.awaitEachGesture
+import androidx.compose.ui.input.pointer.awaitFirstDown
+import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -685,7 +690,7 @@ private fun EasyPrintScreen(
                                             cropPan += Offset(panDelta.x / widthPx, panDelta.y / heightPx)
                                             previousCentroid = Offset(cx, cy)
                                             previousSpan = span
-                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            event.changes.forEach { it.consume() }
                                         } else if (pressed.size == 1) {
                                             val change = pressed.first()
                                             val delta = change.position - previous
