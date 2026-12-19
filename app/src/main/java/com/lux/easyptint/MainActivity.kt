@@ -365,7 +365,7 @@ private fun safeDeviceName(device: BluetoothDevice): String {
 
 private fun renderTextBitmap(
     source: String,
-    textSize: Float,
+    fontSizePx: Float,
     bold: Boolean,
     alignment: PrintAlignment
 ): Bitmap {
@@ -374,7 +374,7 @@ private fun renderTextBitmap(
 
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
-        textSize = textSize
+        textSize = fontSizePx
         typeface = if (bold) Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         else Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         textAlign = when (alignment) {
