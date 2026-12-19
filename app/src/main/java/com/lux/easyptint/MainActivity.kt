@@ -542,8 +542,8 @@ private fun EasyPrintScreen(
                                                 val current = editorImages[index]
                                                 editorImages[index] = current.copy(
                                                     scale = (current.scale * zoom).coerceIn(1f, 4f),
-                                                    offsetX = current.offsetX + pan.x / PRINTER_WIDTH,
-                                                    offsetY = current.offsetY + pan.y / IMAGE_FRAME_HEIGHT
+                                                    offsetX = current.offsetX + pan.x,
+                                                    offsetY = current.offsetY + pan.y
                                                 )
                                             }
                                         )
@@ -639,7 +639,7 @@ private fun ImageCropPreview(
             .aspectRatio(1f)
             .pointerInput(item.bitmap) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    onTransform(pan, zoom)
+                    onTransform(Offset(pan.x / size.width, pan.y / size.height), zoom)
                 }
             }
     ) {
