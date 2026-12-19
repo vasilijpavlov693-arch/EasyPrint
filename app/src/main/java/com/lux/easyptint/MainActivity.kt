@@ -33,9 +33,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.ui.input.pointer.awaitEachGesture
-import androidx.compose.ui.input.pointer.awaitFirstDown
-import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -585,10 +584,10 @@ private fun EasyPrintScreen(
                                         val appliedLocalX = signX * (newWidth - old.width)
                                         val appliedLocalY = signY * (newHeight - old.height)
                                         val radians = Math.toRadians(old.rotation.toDouble())
-                                        val worldDx = (appliedLocalX * kotlin.math.cos(radians) -
-                                            appliedLocalY * kotlin.math.sin(radians)) / 2f
-                                        val worldDy = (appliedLocalX * kotlin.math.sin(radians) +
-                                            appliedLocalY * kotlin.math.cos(radians)) / 2f
+                                        val worldDx = ((appliedLocalX * kotlin.math.cos(radians) -
+                                            appliedLocalY * kotlin.math.sin(radians)) / 2.0).toFloat()
+                                        val worldDy = ((appliedLocalX * kotlin.math.sin(radians) +
+                                            appliedLocalY * kotlin.math.cos(radians)) / 2.0).toFloat()
                                         editorImages[index] = old.copy(
                                             centerX = old.centerX + worldDx,
                                             centerY = (old.centerY + worldDy).coerceAtLeast(newHeight / 2f + 12f),
@@ -1002,10 +1001,8 @@ private fun compositionHeight(items: List<EditableImage>): Int {
     if (items.isEmpty()) return 384
     val bounds = items.map { item ->
         val angle = Math.toRadians(item.rotation.toDouble())
-        val rotatedHeight = kotlin.math.abs(item.width * kotlin.math.sin(angle)) +
-            kotlin.math.abs(item.height * kotlin.math.cos(angle))
-        val rotatedWidth = kotlin.math.abs(item.width * kotlin.math.cos(angle)) +
-            kotlin.math.abs(item.height * kotlin.math.sin(angle))
+        val rotatedHeight = (kotlin.math.abs(item.width * kotlin.math.sin(angle)) +
+            kotlin.math.abs(item.height * kotlin.math.cos(angle))).toFloat()
         (item.centerY - rotatedHeight / 2f) to (item.centerY + rotatedHeight / 2f)
     }
     val bottom = bounds.maxOf { it.second }
