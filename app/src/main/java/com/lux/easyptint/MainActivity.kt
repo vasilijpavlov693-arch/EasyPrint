@@ -637,63 +637,86 @@ private fun EasyPrintScreen(
 }
 
 @Composable
-private fun ImageCropPreview(
-    item: EditableImage,
-    onTransform: (Offset, Float) -> Unit
+private fun CompositionCanvas(
+    items: List<EditableImage>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onTransform: (Int, Offset, Float, Float) -> Unit
 ) {
-    val image = remember(item.bitmap) { item.bitmap.asImageBitmap() }
+    val canvasHeight = compositionHeight(items).coerceAtLeast(160)
     Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .pointerInput(item.bitmap) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    onTransform(Offset(pan.x / size.width, pan.y / size.height), zoom)
+        modifier = Modifier.fillMaxWidth()
+            .aspectRatio(PRINTER_WIDTH.toFloat() / canvasHeight.toFloat())
+            .pointerInput(items, selectedIndex) {
+                detectTransformGestures { centroid, pan, zoom, rotation ->
+                    val px = centroid.x * PRINTER_WIDTH / size.width
+                    val py = centroid.y * canvasHeight / size.height
+                    val hit = items.indices.reversed().firstOrNull { i ->
+                        val item = items[i]
+                        kotlin.math.abs(px - item.centerX) <= item.width / 2f &&
+                            kotlin.math.abs(py - item.centerY) <= item.height / 2f
+                    }
+                    val index = if (selectedIndex in items.indices) selectedIndex else hit
+                    if (index >= 0) {
+                        onSelect(index)
+                        onTransform(index,
+                            Offset(pan.x * PRINTER_WIDTH / size.width, pan.y * canvasHeight / size.height),
+                            zoom, rotation)
+                    }
                 }
             }
     ) {
         drawRect(ComposeColor.White)
-        val baseScale = maxOf(size.width / item.bitmap.width, size.height / item.bitmap.height)
-        val drawScale = baseScale * item.scale
-        val w = item.bitmap.width * drawScale
-        val h = item.bitmap.height * drawScale
-        val left = (size.width - w) / 2f + item.offsetX * size.width
-        val top = (size.height - h) / 2f + item.offsetY * size.height
-        clipRect {
-            drawImage(
-                image = image,
-                dstOffset = IntOffset(left.toInt(), top.toInt()),
-                dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
-            )
+        val sx = size.width / PRINTER_WIDTH
+        val sy = size.height / canvasHeight
+        items.forEachIndexed { index, item ->
+            val image = item.bitmap.asImageBitmap()
+            val left = (item.centerX - item.width / 2f) * sx
+            val top = (item.centerY - item.height / 2f) * sy
+            val w = item.width * sx
+            val h = item.height * sy
+            withTransform({ rotate(item.rotation, Offset(left + w / 2f, top + h / 2f)) }) {
+                drawImage(image, dstOffset = IntOffset(left.toInt(), top.toInt()),
+                    dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1)))
+                if (index == selectedIndex) {
+                    drawRect(ComposeColor(0xFF1687FF), Offset(left, top),
+                        androidx.compose.ui.geometry.Size(w, h), style = Stroke(2.dp.toPx()))
+                    val r = 7.dp.toPx()
+                    listOf(Offset(left, top), Offset(left + w, top),
+                        Offset(left, top + h), Offset(left + w, top + h)).forEach {
+                        drawCircle(ComposeColor.White, r, it)
+                        drawCircle(ComposeColor(0xFF1687FF), r, it, style = Stroke(2.dp.toPx()))
+                    }
+                }
+            }
         }
-        drawRect(
-            color = ComposeColor(0xFF2196F3),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
-        )
     }
 }
 
-private fun renderEditedImages(items: List<EditableImage>): Bitmap {
-    val height = (items.size * IMAGE_FRAME_HEIGHT + (items.size - 1).coerceAtLeast(0) * IMAGE_GAP)
-        .coerceAtLeast(1)
+private fun compositionHeight(items: List<EditableImage>): Int {
+    if (items.isEmpty()) return 384
+    val bottom = items.maxOf { item ->
+        val angle = Math.toRadians(item.rotation.toDouble())
+        val rotatedHeight = kotlin.math.abs(item.width * kotlin.math.sin(angle)) +
+            kotlin.math.abs(item.height * kotlin.math.cos(angle))
+        item.centerY + rotatedHeight / 2f
+    }
+    val top = items.minOf { it.centerY - it.height / 2f }
+    return (bottom - min(0f, top) + 24f).toInt().coerceIn(1, 100000)
+}
+
+private fun renderComposition(items: List<EditableImage>): Bitmap {
+    val height = compositionHeight(items)
     val result = Bitmap.createBitmap(PRINTER_WIDTH, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(result)
     canvas.drawColor(Color.WHITE)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    items.forEachIndexed { index, item ->
-        val topBase = index * (IMAGE_FRAME_HEIGHT + IMAGE_GAP)
-        val baseScale = maxOf(
-            PRINTER_WIDTH.toFloat() / item.bitmap.width,
-            IMAGE_FRAME_HEIGHT.toFloat() / item.bitmap.height
-        )
-        val drawScale = baseScale * item.scale
-        val w = item.bitmap.width * drawScale
-        val h = item.bitmap.height * drawScale
-        val left = (PRINTER_WIDTH - w) / 2f + item.offsetX * PRINTER_WIDTH
-        val top = topBase + (IMAGE_FRAME_HEIGHT - h) / 2f + item.offsetY * IMAGE_FRAME_HEIGHT
+    items.forEach { item ->
         canvas.save()
-        canvas.clipRect(0f, topBase.toFloat(), PRINTER_WIDTH.toFloat(), (topBase + IMAGE_FRAME_HEIGHT).toFloat())
-        canvas.drawBitmap(item.bitmap, null, RectF(left, top, left + w, top + h), paint)
+        canvas.rotate(item.rotation, item.centerX, item.centerY)
+        val rect = RectF(item.centerX - item.width / 2f, item.centerY - item.height / 2f,
+            item.centerX + item.width / 2f, item.centerY + item.height / 2f)
+        canvas.drawBitmap(item.bitmap, null, rect, paint)
         canvas.restore()
     }
     return result
