@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -583,6 +584,82 @@ private fun EasyPrintScreen(
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    if (cropSource != null) {
+        val source = cropSource!!
+        AlertDialog(
+            onDismissRequest = { cropSource = null },
+            title = { Text("Кадрирование") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Двигайте изображение одним пальцем, масштабируйте двумя. Размер рамки задаётся отдельно.")
+                    Canvas(
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                            .pointerInput(source) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    cropPan += Offset(pan.x / size.width, pan.y / size.height)
+                                    cropZoom = (cropZoom * zoom).coerceIn(1f, 6f)
+                                }
+                            }
+                    ) {
+                        val image = source.asImageBitmap()
+                        val base = max(size.width / source.width, size.height / source.height) * cropZoom
+                        val w = source.width * base
+                        val h = source.height * base
+                        val left = (size.width - w) / 2f + cropPan.x * size.width
+                        val top = (size.height - h) / 2f + cropPan.y * size.height
+                        drawRect(ComposeColor(0xFFE5E7EB))
+                        drawImage(image, dstOffset = IntOffset(left.toInt(), top.toInt()),
+                            dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1)))
+                        val cw = size.width * cropWidth
+                        val ch = size.height * cropHeight
+                        val cx = (size.width - cw) / 2f
+                        val cy = (size.height - ch) / 2f
+                        drawRect(ComposeColor(0x99000000), Offset.Zero,
+                            androidx.compose.ui.geometry.Size(size.width, cy))
+                        drawRect(ComposeColor(0x99000000), Offset(0f, cy + ch),
+                            androidx.compose.ui.geometry.Size(size.width, size.height - cy - ch))
+                        drawRect(ComposeColor(0x99000000), Offset(0f, cy),
+                            androidx.compose.ui.geometry.Size(cx, ch))
+                        drawRect(ComposeColor(0x99000000), Offset(cx + cw, cy),
+                            androidx.compose.ui.geometry.Size(size.width - cx - cw, ch))
+                        drawRect(ComposeColor(0xFF1687FF), Offset(cx, cy),
+                            androidx.compose.ui.geometry.Size(cw, ch), style = Stroke(2.dp.toPx()))
+                    }
+                    Text("Ширина рамки")
+                    Slider(value = cropWidth, onValueChange = { cropWidth = it }, valueRange = 0.2f..1f)
+                    Text("Высота рамки")
+                    Slider(value = cropHeight, onValueChange = { cropHeight = it }, valueRange = 0.2f..1f)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val viewSize = 1000f
+                    val base = max(viewSize / source.width, viewSize / source.height) * cropZoom
+                    val imageW = source.width * base
+                    val imageH = source.height * base
+                    val imageLeft = (viewSize - imageW) / 2f + cropPan.x * viewSize
+                    val imageTop = (viewSize - imageH) / 2f + cropPan.y * viewSize
+                    val frameW = viewSize * cropWidth
+                    val frameH = viewSize * cropHeight
+                    val sx = (((viewSize - frameW) / 2f - imageLeft) / base).toInt()
+                    val sy = (((viewSize - frameH) / 2f - imageTop) / base).toInt()
+                    val sw = (frameW / base).toInt().coerceIn(1, source.width)
+                    val sh = (frameH / base).toInt().coerceIn(1, source.height)
+                    val left = sx.coerceIn(0, source.width - sw)
+                    val top = sy.coerceIn(0, source.height - sh)
+                    val cropped = Bitmap.createBitmap(source, left, top, sw, sh)
+                    val objectHeight = PRINTER_WIDTH * (sh.toFloat() / sw)
+                    val bottom = if (editorImages.isEmpty()) 12f else compositionHeight(editorImages).toFloat()
+                    editorImages.add(EditableImage(cropped, PRINTER_WIDTH / 2f,
+                        bottom + objectHeight / 2f, PRINTER_WIDTH.toFloat(), objectHeight))
+                    selectedImage = editorImages.lastIndex
+                    cropSource = null
+                }) { Text("Добавить на холст") }
+            },
+            dismissButton = { TextButton(onClick = { cropSource = null }) { Text("Отмена") } }
+        )
     }
 
     if (showAppearance) {
