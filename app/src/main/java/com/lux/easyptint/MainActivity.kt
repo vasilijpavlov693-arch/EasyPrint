@@ -1,0 +1,458 @@
+package com.lux.easyptint
+
+import android.Manifest
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothSocket
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.util.UUID
+
+private const val PRINTER_WIDTH = 384
+private const val PREFS_NAME = "easyprint_settings"
+private const val PREF_LAST_MAC = "last_printer_mac"
+private val SPP_UUID: UUID =
+    UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+private enum class PrintAlignment(val title: String) {
+    LEFT("Слева"),
+    CENTER("По центру"),
+    RIGHT("Справа")
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    EasyPrintScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EasyPrintScreen() {
+    val context = LocalContext.current
+    val activity = context as Activity
+    val adapter = remember { BluetoothAdapter.getDefaultAdapter() }
+
+    var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
+    var connectedDevice by remember { mutableStateOf<BluetoothDevice?>(null) }
+    var socket by remember { mutableStateOf<BluetoothSocket?>(null) }
+    var status by remember { mutableStateOf("Проверка Bluetooth…") }
+    var hasPermission by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 31 ||
+                context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    var textToPrint by remember { mutableStateOf("Привет!\nЭто EasyPrint.") }
+    var fontSize by remember { mutableStateOf(30f) }
+    var bold by remember { mutableStateOf(false) }
+    var alignment by remember { mutableStateOf(PrintAlignment.CENTER) }
+    var busy by remember { mutableStateOf(false) }
+    var autoConnectAttempted by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+        if (granted) {
+            try {
+                devices = adapter?.bondedDevices?.toList() ?: emptyList()
+                status = if (devices.isEmpty()) {
+                    "Нет сопряжённых устройств"
+                } else {
+                    "Выберите принтер"
+                }
+            } catch (e: Exception) {
+                status = "Bluetooth: ${e.message ?: "ошибка доступа"}"
+            }
+        } else {
+            status = "Нужно разрешение «Устройства поблизости»"
+        }
+    }
+
+    fun refreshDevices() {
+        if (adapter == null) {
+            status = "Это устройство не поддерживает Bluetooth"
+            return
+        }
+        if (!hasPermission) {
+            if (Build.VERSION.SDK_INT >= 31) {
+                permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            return
+        }
+        try {
+            devices = adapter.bondedDevices?.toList() ?: emptyList()
+            status = if (devices.isEmpty()) "Нет сопряжённых устройств" else "Найдены сопряжённые устройства"
+        } catch (e: Exception) {
+            status = "Не удалось получить устройства: ${e.message}"
+        }
+    }
+
+    fun connectTo(device: BluetoothDevice) {
+        if (!hasPermission) {
+            status = "Нет разрешения Bluetooth"
+            return
+        }
+        busy = true
+        status = "Подключение к принтеру…"
+        Thread {
+            var newSocket: BluetoothSocket? = null
+            try {
+                newSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+                newSocket.connect()
+                activity.runOnUiThread {
+                    socket?.close()
+                    socket = newSocket
+                    connectedDevice = device
+                    context.getSharedPreferences(PREFS_NAME, 0)
+                        .edit().putString(PREF_LAST_MAC, device.address).apply()
+                    status = "Подключено: ${safeDeviceName(device)}"
+                    busy = false
+                }
+            } catch (e: Exception) {
+                try { newSocket?.close() } catch (_: Exception) {}
+                activity.runOnUiThread {
+                    socket = null
+                    connectedDevice = null
+                    status = "Ошибка подключения: ${e.message ?: e.javaClass.simpleName}"
+                    busy = false
+                }
+            }
+        }.start()
+    }
+
+    fun disconnect() {
+        try { socket?.close() } catch (_: Exception) {}
+        socket = null
+        connectedDevice = null
+        status = "Отключено"
+    }
+
+    fun printNow() {
+        val activeSocket = socket
+        if (activeSocket == null || !activeSocket.isConnected) {
+            status = "Сначала подключитесь к принтеру"
+            return
+        }
+        if (textToPrint.isBlank()) {
+            status = "Введите текст для печати"
+            return
+        }
+
+        busy = true
+        status = "Подготовка изображения…"
+        val content = textToPrint
+        val size = fontSize
+        val isBold = bold
+        val align = alignment
+
+        Thread {
+            try {
+                val bitmap = renderTextBitmap(content, size, isBold, align)
+                val data = bitmapToEscPos(bitmap)
+                val stream: OutputStream = activeSocket.outputStream
+                stream.write(data)
+                stream.flush()
+                activity.runOnUiThread {
+                    status = "Отправлено на печать"
+                    busy = false
+                }
+            } catch (e: Exception) {
+                activity.runOnUiThread {
+                    status = "Ошибка печати: ${e.message ?: e.javaClass.simpleName}"
+                    busy = false
+                }
+            }
+        }.start()
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 31 && !hasPermission) {
+            permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            refreshDevices()
+        }
+    }
+
+    LaunchedEffect(devices, hasPermission) {
+        if (hasPermission && !autoConnectAttempted && devices.isNotEmpty()) {
+            autoConnectAttempted = true
+            val lastMac = context.getSharedPreferences(PREFS_NAME, 0)
+                .getString(PREF_LAST_MAC, null)
+            val lastDevice = devices.firstOrNull { it.address == lastMac }
+            if (lastDevice != null) connectTo(lastDevice)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("EasyPrint", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Text("Bluetooth термопринтер", color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Подключение", fontWeight = FontWeight.Bold)
+                Text(status)
+                connectedDevice?.let {
+                    Text("Принтер: ${safeDeviceName(it)}")
+                    Text(it.address, fontSize = 12.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { refreshDevices() },
+                        enabled = !busy
+                    ) {
+                        Text("Обновить")
+                    }
+                    if (socket?.isConnected == true) {
+                        Button(onClick = { disconnect() }, enabled = !busy) {
+                            Text("Отключить")
+                        }
+                    }
+                }
+                HorizontalDivider()
+                if (devices.isEmpty()) {
+                    Text("Сопрягите принтер в настройках Bluetooth Android, затем нажмите «Обновить».")
+                } else {
+                    devices.forEach { device ->
+                        val deviceName = safeDeviceName(device)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(deviceName, fontWeight = FontWeight.Medium)
+                                Text(device.address, fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { connectTo(device) },
+                                enabled = !busy && socket?.isConnected != true
+                            ) {
+                                Text("Подключить")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Печать", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = textToPrint,
+                    onValueChange = { if (it.length <= 4000) textToPrint = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 5,
+                    label = { Text("Текст") },
+                    placeholder = { Text("Введите текст…") }
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Размер: ${fontSize.toInt()} px", modifier = Modifier.weight(1f))
+                }
+                Slider(
+                    value = fontSize,
+                    onValueChange = { fontSize = it },
+                    valueRange = 18f..56f
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = bold, onCheckedChange = { bold = it })
+                    Text("Жирный шрифт")
+                }
+
+                Text("Выравнивание")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PrintAlignment.entries.forEach { option ->
+                        val selected = alignment == option
+                        if (selected) {
+                            Button(onClick = { alignment = option }) { Text(option.title) }
+                        } else {
+                            OutlinedButton(onClick = { alignment = option }) { Text(option.title) }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = { printNow() },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = socket?.isConnected == true && !busy && textToPrint.isNotBlank()
+                ) {
+                    Text(if (busy) "Подождите…" else "Напечатать")
+                }
+            }
+        }
+
+        Text(
+            "Печать выполняется изображением шириной 384 точки. Поддержка проверена на YHK-5EE7.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+private fun safeDeviceName(device: BluetoothDevice): String {
+    return try {
+        device.name ?: "Bluetooth-принтер"
+    } catch (_: SecurityException) {
+        "Bluetooth-принтер"
+    }
+}
+
+private fun renderTextBitmap(
+    source: String,
+    textSize: Float,
+    bold: Boolean,
+    alignment: PrintAlignment
+): Bitmap {
+    val margin = 12f
+    val maxTextWidth = PRINTER_WIDTH - margin * 2
+
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        textSize = textSize
+        typeface = if (bold) Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        else Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+        textAlign = when (alignment) {
+            PrintAlignment.LEFT -> Paint.Align.LEFT
+            PrintAlignment.CENTER -> Paint.Align.CENTER
+            PrintAlignment.RIGHT -> Paint.Align.RIGHT
+        }
+    }
+
+    val lines = mutableListOf<String>()
+    source.replace("\r", "").split("\n").forEach { paragraph ->
+        if (paragraph.isEmpty()) {
+            lines.add("")
+        } else {
+            var rest = paragraph
+            while (rest.isNotEmpty()) {
+                val count = paint.breakText(rest, true, maxTextWidth, null).coerceAtLeast(1)
+                lines.add(rest.substring(0, count))
+                rest = rest.substring(count)
+            }
+        }
+    }
+
+    val metrics = paint.fontMetrics
+    val lineHeight = (metrics.descent - metrics.ascent + 5f).toInt().coerceAtLeast(1)
+    val height = (margin * 2 + lines.size * lineHeight + 8).toInt().coerceAtLeast(80)
+    val bitmap = Bitmap.createBitmap(PRINTER_WIDTH, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.drawColor(Color.WHITE)
+
+    val x = when (alignment) {
+        PrintAlignment.LEFT -> margin
+        PrintAlignment.CENTER -> PRINTER_WIDTH / 2f
+        PrintAlignment.RIGHT -> PRINTER_WIDTH - margin
+    }
+    var baseline = margin - metrics.ascent
+    lines.forEach { line ->
+        canvas.drawText(line, x, baseline, paint)
+        baseline += lineHeight
+    }
+    return bitmap
+}
+
+private fun bitmapToEscPos(bitmap: Bitmap): ByteArray {
+    val bytesPerRow = (bitmap.width + 7) / 8
+    val output = ByteArrayOutputStream()
+
+    // ESC/POS: GS v 0, raster bit image.
+    output.write(byteArrayOf(
+        0x1D, 0x76, 0x30, 0x00,
+        (bytesPerRow and 0xFF).toByte(),
+        ((bytesPerRow shr 8) and 0xFF).toByte(),
+        (bitmap.height and 0xFF).toByte(),
+        ((bitmap.height shr 8) and 0xFF).toByte()
+    ))
+
+    for (y in 0 until bitmap.height) {
+        for (byteIndex in 0 until bytesPerRow) {
+            var value = 0
+            for (bit in 0..7) {
+                val x = byteIndex * 8 + bit
+                if (x < bitmap.width) {
+                    val pixel = bitmap.getPixel(x, y)
+                    val luminance = (
+                        Color.red(pixel) * 0.299 +
+                            Color.green(pixel) * 0.587 +
+                            Color.blue(pixel) * 0.114
+                        ).toInt()
+                    if (luminance < 160) {
+                        value = value or (1 shl (7 - bit))
+                    }
+                }
+            }
+            output.write(value)
+        }
+    }
+
+    // Small paper feed so the printed text is easy to tear off.
+    output.write(byteArrayOf(10, 10, 10, 10))
+    return output.toByteArray()
+}
