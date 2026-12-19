@@ -131,6 +131,7 @@ private fun EasyPrintApp() {
             primary = accent, onPrimary = ComposeColor.White,
             secondary = accent, onSecondary = ComposeColor.White,
             tertiary = accent, onTertiary = ComposeColor.White
+        )
     }
     MaterialTheme(colorScheme = colors) {
         Surface(modifier = Modifier.fillMaxSize()) {
