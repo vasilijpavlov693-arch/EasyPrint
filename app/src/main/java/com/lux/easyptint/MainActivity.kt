@@ -32,10 +32,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -212,6 +210,8 @@ private fun EasyPrintScreen(
     var cropRight by remember { mutableStateOf(0.91f) }
     var cropBottom by remember { mutableStateOf(0.91f) }
     var snapRotation by remember { mutableStateOf(true) }
+    var lockAspectRatio by remember { mutableStateOf(false) }
+    var snapToCanvasGrid by remember { mutableStateOf(true) }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -403,16 +403,22 @@ private fun EasyPrintScreen(
                 if (page == AppPage.PRINT && printMode == "Изображение") {
                     Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text("Привязка поворота", fontWeight = FontWeight.Medium)
-                                Text(if (snapRotation) "Шаг 15°" else "Свободный угол",
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Поворот 15°", fontSize = 11.sp, maxLines = 1)
+                                Switch(checked = snapRotation, onCheckedChange = { snapRotation = it })
                             }
-                            Switch(checked = snapRotation, onCheckedChange = { snapRotation = it })
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Пропорции", fontSize = 11.sp, maxLines = 1)
+                                Switch(checked = lockAspectRatio, onCheckedChange = { lockAspectRatio = it })
+                            }
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Сетка", fontSize = 11.sp, maxLines = 1)
+                                Switch(checked = snapToCanvasGrid, onCheckedChange = { snapToCanvasGrid = it })
+                            }
                         }
                     }
                 }
@@ -567,20 +573,55 @@ private fun EasyPrintScreen(
                                     items = editorImages,
                                     selectedIndex = selectedImage,
                                     snapTo15 = snapRotation,
+                                    lockAspectRatio = lockAspectRatio,
+                                    snapToCanvasGrid = snapToCanvasGrid,
                                     onSelect = { selectedImage = it },
-                                    onMove = { index, dx, dy ->
+                                    onMove = { index, dx, dy, snapGrid ->
                                         val old = editorImages[index]
-                                        editorImages[index] = old.copy(
-                                            centerX = old.centerX + dx,
-                                            centerY = (old.centerY + dy).coerceAtLeast(old.height / 2f + 12f)
-                                        )
+                                        var nextX = old.centerX + dx
+                                        var nextY = (old.centerY + dy).coerceAtLeast(old.height / 2f + 12f)
+                                        if (snapGrid) {
+                                            val currentHeight = compositionHeight(editorImages).toFloat()
+                                            val xTargets = listOf(
+                                                old.width / 2f + 12f,
+                                                PRINTER_WIDTH / 2f,
+                                                PRINTER_WIDTH - old.width / 2f - 12f
+                                            )
+                                            val yTargets = listOf(
+                                                old.height / 2f + 12f,
+                                                currentHeight / 2f,
+                                                currentHeight - old.height / 2f - 12f
+                                            )
+                                            xTargets.minByOrNull { kotlin.math.abs(it - nextX) }
+                                                ?.takeIf { kotlin.math.abs(it - nextX) <= 10f }?.let { nextX = it }
+                                            yTargets.minByOrNull { kotlin.math.abs(it - nextY) }
+                                                ?.takeIf { kotlin.math.abs(it - nextY) <= 10f }?.let { nextY = it }
+                                        }
+                                        editorImages[index] = old.copy(centerX = nextX, centerY = nextY)
                                     },
-                                    onResize = { index, dx, dy, signX, signY ->
+                                    onResize = { index, dx, dy, signX, signY, keepRatio ->
                                         val old = editorImages[index]
                                         val localDx = dx
                                         val localDy = dy
-                                        val newWidth = (old.width + signX * localDx).coerceIn(24f, 1600f)
-                                        val newHeight = (old.height + signY * localDy).coerceIn(24f, 5000f)
+                                        val rawWidth = (old.width + signX * localDx).coerceIn(24f, 1600f)
+                                        val rawHeight = (old.height + signY * localDy).coerceIn(24f, 5000f)
+                                        val newWidth: Float
+                                        val newHeight: Float
+                                        if (keepRatio) {
+                                            val widthScale = rawWidth / old.width
+                                            val heightScale = rawHeight / old.height
+                                            val scale = if (kotlin.math.abs(widthScale - 1f) >=
+                                                kotlin.math.abs(heightScale - 1f)) widthScale else heightScale
+                                            val safeScale = scale.coerceIn(
+                                                max(24f / old.width, 24f / old.height),
+                                                min(1600f / old.width, 5000f / old.height)
+                                            )
+                                            newWidth = old.width * safeScale
+                                            newHeight = old.height * safeScale
+                                        } else {
+                                            newWidth = rawWidth
+                                            newHeight = rawHeight
+                                        }
                                         val appliedLocalX = signX * (newWidth - old.width)
                                         val appliedLocalY = signY * (newHeight - old.height)
                                         val radians = Math.toRadians(old.rotation.toDouble())
@@ -847,108 +888,122 @@ private fun CompositionCanvas(
     items: List<EditableImage>,
     selectedIndex: Int,
     snapTo15: Boolean,
+    lockAspectRatio: Boolean,
+    snapToCanvasGrid: Boolean,
     onSelect: (Int) -> Unit,
-    onMove: (Int, Float, Float) -> Unit,
-    onResize: (Int, Float, Float, Float, Float) -> Unit,
+    onMove: (Int, Float, Float, Boolean) -> Unit,
+    onResize: (Int, Float, Float, Float, Float, Boolean) -> Unit,
     onRotate: (Int, Float) -> Unit
 ) {
     val canvasHeight = compositionHeight(items).coerceAtLeast(160)
     Canvas(
         modifier = Modifier.fillMaxWidth()
             .aspectRatio(PRINTER_WIDTH.toFloat() / canvasHeight.toFloat())
-            .pointerInput(items, selectedIndex) {
-                detectTapGestures { point ->
-                    val px = point.x * PRINTER_WIDTH / size.width
-                    val py = point.y * canvasHeight / size.height
-                    val hit = items.indices.reversed().firstOrNull { index ->
-                        val item = items[index]
-                        val radians = Math.toRadians((-item.rotation).toDouble())
-                        val dx = px - item.centerX
-                        val dy = py - item.centerY
-                        val localX = dx * kotlin.math.cos(radians) - dy * kotlin.math.sin(radians)
-                        val localY = dx * kotlin.math.sin(radians) + dy * kotlin.math.cos(radians)
-                        kotlin.math.abs(localX) <= item.width / 2f &&
-                            kotlin.math.abs(localY) <= item.height / 2f
+            .pointerInput(items.size, selectedIndex, snapTo15, lockAspectRatio, snapToCanvasGrid) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val px = down.position.x * PRINTER_WIDTH / size.width
+                    val py = down.position.y * canvasHeight / size.height
+
+                    fun objectAt(x: Float, y: Float): Int {
+                        return items.indices.reversed().firstOrNull { index ->
+                            val item = items[index]
+                            val radians = Math.toRadians((-item.rotation).toDouble())
+                            val dx = x - item.centerX
+                            val dy = y - item.centerY
+                            val localX = dx * kotlin.math.cos(radians) - dy * kotlin.math.sin(radians)
+                            val localY = dx * kotlin.math.sin(radians) + dy * kotlin.math.cos(radians)
+                            kotlin.math.abs(localX) <= item.width / 2f &&
+                                kotlin.math.abs(localY) <= item.height / 2f
+                        } ?: -1
                     }
-                    if (hit != null) onSelect(hit) else onSelect(-1)
-                }
-            }
-            .pointerInput(items, selectedIndex, snapTo15) {
-                var active = "none"
-                var startPointerAngle = 0f
-                var startRotation = 0f
-                var activeIndex = -1
-                detectDragGestures(
-                    onDragStart = { point ->
-                        active = "none"
-                        activeIndex = selectedIndex
-                        if (activeIndex in items.indices) {
-                            val item = items[activeIndex]
-                            val px = point.x * PRINTER_WIDTH / size.width
-                            val py = point.y * canvasHeight / size.height
-                            val radians = Math.toRadians(item.rotation.toDouble())
-                            fun corner(localX: Float, localY: Float): Offset {
-                                return Offset(
-                                    item.centerX + (localX * kotlin.math.cos(radians) - localY * kotlin.math.sin(radians)).toFloat(),
-                                    item.centerY + (localX * kotlin.math.sin(radians) + localY * kotlin.math.cos(radians)).toFloat()
-                                )
-                            }
-                            val handles = listOf(
-                                Triple("resize", corner(-item.width / 2f, -item.height / 2f), -1f to -1f),
-                                Triple("rotate", corner(item.width / 2f, -item.height / 2f), 1f to -1f),
-                                Triple("move", corner(-item.width / 2f, item.height / 2f), -1f to 1f)
-                            )
-                            val found = handles.firstOrNull {
-                                val hx = it.second.x * size.width / PRINTER_WIDTH
-                                val hy = it.second.y * size.height / canvasHeight
-                                val dx = point.x - hx
-                                val dy = point.y - hy
-                                kotlin.math.sqrt(dx * dx + dy * dy) <= 30.dp.toPx()
-                            }
-                            if (found != null) {
-                                active = found.first
-                                if (active == "rotate") {
-                                    startPointerAngle = Math.toDegrees(
-                                        kotlin.math.atan2((py - item.centerY).toDouble(), (px - item.centerX).toDouble())
-                                    ).toFloat()
-                                    startRotation = item.rotation
-                                }
-                            }
+
+                    fun rotatedPoint(item: EditableImage, localX: Float, localY: Float): Offset {
+                        val radians = Math.toRadians(item.rotation.toDouble())
+                        return Offset(
+                            item.centerX + (localX * kotlin.math.cos(radians) -
+                                localY * kotlin.math.sin(radians)).toFloat(),
+                            item.centerY + (localX * kotlin.math.sin(radians) +
+                                localY * kotlin.math.cos(radians)).toFloat()
+                        )
+                    }
+
+                    fun nearHandle(point: Offset, x: Float, y: Float): Boolean {
+                        val hx = point.x * size.width / PRINTER_WIDTH
+                        val hy = point.y * size.height / canvasHeight
+                        val dx = x - hx
+                        val dy = y - hy
+                        return kotlin.math.sqrt(dx * dx + dy * dy) <= 32.dp.toPx()
+                    }
+
+                    // Handles of the selected object take priority over overlapping objects.
+                    var activeIndex = selectedIndex
+                    var activeMode = "none"
+                    var startPointerAngle = 0f
+                    var startRotation = 0f
+                    if (activeIndex in items.indices) {
+                        val item = items[activeIndex]
+                        if (nearHandle(rotatedPoint(item, -item.width / 2f, -item.height / 2f), down.position.x, down.position.y)) {
+                            activeMode = "resize"
+                        } else if (nearHandle(rotatedPoint(item, item.width / 2f, -item.height / 2f), down.position.x, down.position.y)) {
+                            activeMode = "rotate"
+                            startPointerAngle = Math.toDegrees(
+                                kotlin.math.atan2((py - item.centerY).toDouble(), (px - item.centerX).toDouble())
+                            ).toFloat()
+                            startRotation = item.rotation
                         }
-                    },
-                    onDrag = { change, amount ->
-                        if (activeIndex in items.indices && active != "none") {
-                            val dx = amount.x * PRINTER_WIDTH / size.width
-                            val dy = amount.y * canvasHeight / size.height
+                    }
+
+                    if (activeMode == "none") {
+                        activeIndex = objectAt(px, py)
+                        if (activeIndex >= 0) activeMode = "move"
+                    }
+                    onSelect(activeIndex)
+
+                    var previous = down.position
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+
+                        if (activeIndex in items.indices && activeMode != "none") {
+                            val delta = change.position - previous
+                            val dx = delta.x * PRINTER_WIDTH / size.width
+                            val dy = delta.y * canvasHeight / size.height
                             val item = items[activeIndex]
-                            when (active) {
-                                "move" -> onMove(activeIndex, dx, dy)
+
+                            when (activeMode) {
+                                "move" -> onMove(activeIndex, dx, dy, snapToCanvasGrid)
                                 "resize" -> {
                                     val radians = Math.toRadians((-item.rotation).toDouble())
-                                    val localDx = (dx * kotlin.math.cos(radians) - dy * kotlin.math.sin(radians)).toFloat()
-                                    val localDy = (dx * kotlin.math.sin(radians) + dy * kotlin.math.cos(radians)).toFloat()
-                                    onResize(activeIndex, localDx, localDy, -1f, -1f)
+                                    val localDx = (dx * kotlin.math.cos(radians) -
+                                        dy * kotlin.math.sin(radians)).toFloat()
+                                    val localDy = (dx * kotlin.math.sin(radians) +
+                                        dy * kotlin.math.cos(radians)).toFloat()
+                                    onResize(activeIndex, localDx, localDy, -1f, -1f, lockAspectRatio)
                                 }
                                 "rotate" -> {
-                                    val px = change.position.x * PRINTER_WIDTH / size.width
-                                    val py = change.position.y * canvasHeight / size.height
-                                    val current = Math.toDegrees(
-                                        kotlin.math.atan2((py - item.centerY).toDouble(), (px - item.centerX).toDouble())
+                                    val currentX = change.position.x * PRINTER_WIDTH / size.width
+                                    val currentY = change.position.y * canvasHeight / size.height
+                                    val currentAngle = Math.toDegrees(
+                                        kotlin.math.atan2(
+                                            (currentY - item.centerY).toDouble(),
+                                            (currentX - item.centerX).toDouble()
+                                        )
                                     ).toFloat()
-                                    var delta = current - startPointerAngle
-                                    while (delta > 180f) delta -= 360f
-                                    while (delta < -180f) delta += 360f
-                                    val raw = startRotation + delta
-                                    val result = if (snapTo15) (raw / 15f).roundToInt() * 15f else raw
-                                    onRotate(activeIndex, result)
+                                    var angleDelta = currentAngle - startPointerAngle
+                                    while (angleDelta > 180f) angleDelta -= 360f
+                                    while (angleDelta < -180f) angleDelta += 360f
+                                    val rawAngle = startRotation + angleDelta
+                                    val angle = if (snapTo15) (rawAngle / 15f).roundToInt() * 15f else rawAngle
+                                    onRotate(activeIndex, angle)
                                 }
                             }
                             change.consume()
                         }
-                    },
-                    onDragEnd = { active = "none"; activeIndex = -1 },
-                    onDragCancel = { active = "none"; activeIndex = -1 }
-                )
+                        previous = change.position
+                    }
+                }
             }
     ) {
         drawRect(ComposeColor.White)
@@ -973,8 +1028,7 @@ private fun CompositionCanvas(
                     val radius = 13.dp.toPx()
                     val handles = listOf(
                         Triple(Offset(left, top), "↗↙", ComposeColor(0xFF2563EB)),
-                        Triple(Offset(left + w, top), "↻", ComposeColor(0xFF16A34A)),
-                        Triple(Offset(left, top + h), "✥", ComposeColor(0xFFD97706))
+                        Triple(Offset(left + w, top), "↻", ComposeColor(0xFF16A34A))
                     )
                     handles.forEach { (point, symbol, color) ->
                         drawCircle(ComposeColor.White, radius + 2.dp.toPx(), point)
