@@ -62,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
@@ -896,10 +897,11 @@ private fun CompositionCanvas(
     onRotate: (Int, Float) -> Unit
 ) {
     val canvasHeight = compositionHeight(items).coerceAtLeast(160)
+    val latestSelectedIndex by rememberUpdatedState(selectedIndex)
     Canvas(
         modifier = Modifier.fillMaxWidth()
             .aspectRatio(PRINTER_WIDTH.toFloat() / canvasHeight.toFloat())
-            .pointerInput(items.size, selectedIndex, snapTo15, lockAspectRatio, snapToCanvasGrid) {
+            .pointerInput(items.size, snapTo15, lockAspectRatio, snapToCanvasGrid) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val px = down.position.x * PRINTER_WIDTH / size.width
@@ -937,7 +939,7 @@ private fun CompositionCanvas(
                     }
 
                     // Handles of the selected object take priority over overlapping objects.
-                    var activeIndex = selectedIndex
+                    var activeIndex = latestSelectedIndex
                     var activeMode = "none"
                     var startPointerAngle = 0f
                     var startRotation = 0f
