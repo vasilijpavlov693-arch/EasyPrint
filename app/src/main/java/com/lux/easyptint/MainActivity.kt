@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -34,8 +32,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,9 +63,11 @@ private val SPP_UUID: UUID =
     UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
 private enum class PrintAlignment(val title: String) {
-    LEFT("Слева"),
-    CENTER("По центру"),
-    RIGHT("Справа")
+    LEFT("Слева"), CENTER("По центру"), RIGHT("Справа")
+}
+
+private enum class AppPage(val title: String) {
+    PRINT("Печать"), CONNECTION("Подключение")
 }
 
 class MainActivity : ComponentActivity() {
@@ -86,6 +89,7 @@ private fun EasyPrintScreen() {
     val activity = context as Activity
     val adapter = remember { BluetoothAdapter.getDefaultAdapter() }
 
+    var page by remember { mutableStateOf(AppPage.PRINT) }
     var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
     var connectedDevice by remember { mutableStateOf<BluetoothDevice?>(null) }
     var socket by remember { mutableStateOf<BluetoothSocket?>(null) }
@@ -112,11 +116,7 @@ private fun EasyPrintScreen() {
         if (granted) {
             try {
                 devices = adapter?.bondedDevices?.toList() ?: emptyList()
-                status = if (devices.isEmpty()) {
-                    "Нет сопряжённых устройств"
-                } else {
-                    "Выберите принтер"
-                }
+                status = if (devices.isEmpty()) "Нет сопряжённых устройств" else "Выберите принтер"
             } catch (e: Exception) {
                 status = "Bluetooth: ${e.message ?: "ошибка доступа"}"
             }
@@ -157,7 +157,7 @@ private fun EasyPrintScreen() {
                 newSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
                 newSocket.connect()
                 activity.runOnUiThread {
-                    socket?.close()
+                    try { socket?.close() } catch (_: Exception) {}
                     socket = newSocket
                     connectedDevice = device
                     context.getSharedPreferences(PREFS_NAME, 0)
@@ -188,6 +188,7 @@ private fun EasyPrintScreen() {
         val activeSocket = socket
         if (activeSocket == null || !activeSocket.isConnected) {
             status = "Сначала подключитесь к принтеру"
+            page = AppPage.CONNECTION
             return
         }
         if (textToPrint.isBlank()) {
@@ -240,118 +241,138 @@ private fun EasyPrintScreen() {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("EasyPrint", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Text("Bluetooth термопринтер", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                AppPage.entries.forEach { destination ->
+                    NavigationBarItem(
+                        selected = page == destination,
+                        onClick = { page = destination },
+                        icon = { Text(if (destination == AppPage.PRINT) "🖨" else "🔗") },
+                        label = { Text(destination.title) }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("EasyPrint", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (page == AppPage.PRINT) "Печать текста" else "Bluetooth-подключение",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Подключение", fontWeight = FontWeight.Bold)
-                Text(status)
-                connectedDevice?.let {
-                    Text("Принтер: ${safeDeviceName(it)}")
-                    Text(it.address, fontSize = 12.sp)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { refreshDevices() },
-                        enabled = !busy
-                    ) {
-                        Text("Обновить")
-                    }
-                    if (socket?.isConnected == true) {
-                        Button(onClick = { disconnect() }, enabled = !busy) {
-                            Text("Отключить")
+            if (page == AppPage.CONNECTION) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Состояние", fontWeight = FontWeight.Bold)
+                        Text(status)
+                        if (connectedDevice != null && socket?.isConnected == true) {
+                            Text("Принтер: ${safeDeviceName(connectedDevice!!)}")
+                            Text(connectedDevice!!.address, fontSize = 12.sp)
+                            Button(
+                                onClick = { disconnect() },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy
+                            ) { Text("Отключить") }
                         }
-                    }
-                }
-                HorizontalDivider()
-                if (devices.isEmpty()) {
-                    Text("Сопрягите принтер в настройках Bluetooth Android, затем нажмите «Обновить».")
-                } else {
-                    devices.forEach { device ->
-                        val deviceName = safeDeviceName(device)
-                        Row(
+                        HorizontalDivider()
+                        Text("Сопряжённые устройства", fontWeight = FontWeight.Bold)
+                        Text("Сначала добавьте принтер в настройках Bluetooth Android.")
+                        OutlinedButton(
+                            onClick = { refreshDevices() },
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(deviceName, fontWeight = FontWeight.Medium)
-                                Text(device.address, fontSize = 11.sp)
-                            }
-                            OutlinedButton(
-                                onClick = { connectTo(device) },
-                                enabled = !busy && socket?.isConnected != true
-                            ) {
-                                Text("Подключить")
-                            }
-                        }
-                    }
-                }
-            }
-        }
+                            enabled = !busy
+                        ) { Text("Обновить список") }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Печать", fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = textToPrint,
-                    onValueChange = { if (it.length <= 4000) textToPrint = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 5,
-                    label = { Text("Текст") },
-                    placeholder = { Text("Введите текст…") }
-                )
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Размер: ${fontSize.toInt()} px", modifier = Modifier.weight(1f))
-                }
-                Slider(
-                    value = fontSize,
-                    onValueChange = { fontSize = it },
-                    valueRange = 18f..56f
-                )
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = bold, onCheckedChange = { bold = it })
-                    Text("Жирный шрифт")
-                }
-
-                Text("Выравнивание")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PrintAlignment.entries.forEach { option ->
-                        val selected = alignment == option
-                        if (selected) {
-                            Button(onClick = { alignment = option }) { Text(option.title) }
+                        if (devices.isEmpty()) {
+                            Text("Сопряжённые устройства не найдены.")
                         } else {
-                            OutlinedButton(onClick = { alignment = option }) { Text(option.title) }
+                            devices.forEach { device ->
+                                HorizontalDivider()
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(safeDeviceName(device), fontWeight = FontWeight.Medium)
+                                    Text(device.address, fontSize = 12.sp)
+                                    val isConnected = connectedDevice?.address == device.address &&
+                                        socket?.isConnected == true
+                                    Button(
+                                        onClick = { connectTo(device) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = !busy && !isConnected
+                                    ) {
+                                        Text(if (isConnected) "Подключено" else "Подключить")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-
-                Button(
-                    onClick = { printNow() },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = socket?.isConnected == true && !busy && textToPrint.isNotBlank()
-                ) {
-                    Text(if (busy) "Подождите…" else "Напечатать")
+            } else {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Принтер", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (socket?.isConnected == true) "Подключено: ${connectedDevice?.let { safeDeviceName(it) } ?: "принтер"}"
+                            else "Нет подключения"
+                        )
+                        OutlinedButton(
+                            onClick = { page = AppPage.CONNECTION },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Перейти к подключению") }
+                        HorizontalDivider()
+                        Text("Текст для печати", fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = textToPrint,
+                            onValueChange = { if (it.length <= 4000) textToPrint = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 5,
+                            label = { Text("Текст") },
+                            placeholder = { Text("Введите текст…") }
+                        )
+                        Text("Размер: ${fontSize.toInt()} px")
+                        Slider(
+                            value = fontSize,
+                            onValueChange = { fontSize = it },
+                            valueRange = 18f..56f
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = bold, onCheckedChange = { bold = it })
+                            Text("Жирный шрифт")
+                        }
+                        Text("Выравнивание")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PrintAlignment.entries.forEach { option ->
+                                if (alignment == option) {
+                                    Button(onClick = { alignment = option }) { Text(option.title) }
+                                } else {
+                                    OutlinedButton(onClick = { alignment = option }) { Text(option.title) }
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = { printNow() },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = socket?.isConnected == true && !busy && textToPrint.isNotBlank()
+                        ) {
+                            Text(if (busy) "Подождите…" else "Напечатать")
+                        }
+                    }
                 }
+                Text(
+                    "Печать выполняется растровым изображением шириной 384 точки.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
+            Spacer(Modifier.height(8.dp))
         }
-
-        Text(
-            "Печать выполняется изображением шириной 384 точки. Поддержка проверена на YHK-5EE7.",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -371,7 +392,6 @@ private fun renderTextBitmap(
 ): Bitmap {
     val margin = 12f
     val maxTextWidth = PRINTER_WIDTH - margin * 2
-
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         textSize = fontSizePx
@@ -421,8 +441,6 @@ private fun renderTextBitmap(
 private fun bitmapToEscPos(bitmap: Bitmap): ByteArray {
     val bytesPerRow = (bitmap.width + 7) / 8
     val output = ByteArrayOutputStream()
-
-    // ESC/POS: GS v 0, raster bit image.
     output.write(byteArrayOf(
         0x1D, 0x76, 0x30, 0x00,
         (bytesPerRow and 0xFF).toByte(),
@@ -443,16 +461,12 @@ private fun bitmapToEscPos(bitmap: Bitmap): ByteArray {
                             Color.green(pixel) * 0.587 +
                             Color.blue(pixel) * 0.114
                         ).toInt()
-                    if (luminance < 160) {
-                        value = value or (1 shl (7 - bit))
-                    }
+                    if (luminance < 160) value = value or (1 shl (7 - bit))
                 }
             }
             output.write(value)
         }
     }
-
-    // Small paper feed so the printed text is easy to tear off.
     output.write(byteArrayOf(10, 10, 10, 10))
     return output.toByteArray()
 }
