@@ -32,12 +32,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.awaitEachGesture
 import androidx.compose.ui.input.pointer.awaitFirstDown
 import androidx.compose.ui.input.pointer.awaitPointerEvent
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -718,7 +716,7 @@ private fun EasyPrintScreen(
                         val frameBottom = cropBottom * size.height
                         val frameWidth = frameRight - frameLeft
                         val frameHeight = frameBottom - frameTop
-                        val base = max(frameWidth / source.width, frameHeight / source.height) * cropZoom
+                        val base = max(size.width / source.width, size.height / source.height) * cropZoom
                         val imageWidth = source.width * base
                         val imageHeight = source.height * base
                         val rawLeft = (size.width - imageWidth) / 2f + cropPan.x * size.width
@@ -763,7 +761,7 @@ private fun EasyPrintScreen(
                     val frameBottom = cropBottom * viewHeight
                     val frameWidth = frameRight - frameLeft
                     val frameHeight = frameBottom - frameTop
-                    val base = max(frameWidth / source.width, frameHeight / source.height) * cropZoom
+                    val base = max(viewWidth / source.width, viewHeight / source.height) * cropZoom
                     val imageWidth = source.width * base
                     val imageHeight = source.height * base
                     val rawLeft = (viewWidth - imageWidth) / 2f + cropPan.x * viewWidth
