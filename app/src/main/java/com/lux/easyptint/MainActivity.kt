@@ -540,6 +540,15 @@ private fun EasyPrintScreen(
                                     items = editorImages,
                                     selectedIndex = selectedImage,
                                     onSelect = { selectedImage = it },
+                                    onResize = { index, dx, dy ->
+                                        val old = editorImages[index]
+                                        editorImages[index] = old.copy(
+                                            centerX = old.centerX + dx / 2f,
+                                            centerY = old.centerY + dy / 2f,
+                                            width = (old.width + dx).coerceIn(24f, 1600f),
+                                            height = (old.height + dy).coerceIn(24f, 3000f)
+                                        )
+                                    },
                                     onTransform = { index, pan, zoom, rotation ->
                                         val old = editorImages[index]
                                         editorImages[index] = old.copy(
@@ -718,6 +727,7 @@ private fun CompositionCanvas(
     items: List<EditableImage>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
+    onResize: (Int, Float, Float) -> Unit,
     onTransform: (Int, Offset, Float, Float) -> Unit
 ) {
     val canvasHeight = compositionHeight(items).coerceAtLeast(160)
@@ -741,6 +751,47 @@ private fun CompositionCanvas(
                             zoom, rotation)
                     }
                 }
+            }
+            .pointerInput(items, selectedIndex) {
+                var resizeIndex = -1
+                var directionX = 1f
+                var directionY = 1f
+                detectDragGestures(
+                    onDragStart = { point ->
+                        val px = point.x * PRINTER_WIDTH / size.width
+                        val py = point.y * canvasHeight / size.height
+                        resizeIndex = -1
+                        if (selectedIndex in items.indices) {
+                            val item = items[selectedIndex]
+                            val corners = listOf(
+                                Triple(item.centerX - item.width / 2f, item.centerY - item.height / 2f, -1f to -1f),
+                                Triple(item.centerX + item.width / 2f, item.centerY - item.height / 2f, 1f to -1f),
+                                Triple(item.centerX - item.width / 2f, item.centerY + item.height / 2f, -1f to 1f),
+                                Triple(item.centerX + item.width / 2f, item.centerY + item.height / 2f, 1f to 1f)
+                            )
+                            val corner = corners.firstOrNull {
+                                kotlin.math.abs(px - it.first) < 42f && kotlin.math.abs(py - it.second) < 42f
+                            }
+                            if (corner != null) {
+                                resizeIndex = selectedIndex
+                                directionX = corner.third.first
+                                directionY = corner.third.second
+                            }
+                        }
+                    },
+                    onDrag = { change, amount ->
+                        if (resizeIndex in items.indices) {
+                            onResize(
+                                resizeIndex,
+                                amount.x * PRINTER_WIDTH / size.width * directionX,
+                                amount.y * canvasHeight / size.height * directionY
+                            )
+                            change.consume()
+                        }
+                    },
+                    onDragEnd = { resizeIndex = -1 },
+                    onDragCancel = { resizeIndex = -1 }
+                )
             }
     ) {
         drawRect(ComposeColor.White)
