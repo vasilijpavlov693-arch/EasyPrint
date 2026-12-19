@@ -100,9 +100,11 @@ private val SPP_UUID: UUID =
 
 private data class EditableImage(
     val bitmap: Bitmap,
-    val scale: Float = 1f,
-    val offsetX: Float = 0f,
-    val offsetY: Float = 0f
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float,
+    val rotation: Float = 0f
 )
 
 private enum class PrintAlignment(val title: String) {
@@ -193,22 +195,29 @@ private fun EasyPrintScreen(
     var showAppearance by remember { mutableStateOf(false) }
     var printMode by remember { mutableStateOf("Текст") }
     val editorImages = remember { androidx.compose.runtime.mutableStateListOf<EditableImage>() }
+    var selectedImage by remember { mutableStateOf(-1) }
+    var cropSource by remember { mutableStateOf<Bitmap?>(null) }
+    var cropZoom by remember { mutableStateOf(1f) }
+    var cropPan by remember { mutableStateOf(Offset.Zero) }
+    var cropWidth by remember { mutableStateOf(0.82f) }
+    var cropHeight by remember { mutableStateOf(0.82f) }
 
     val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris ->
-        var added = 0
-        uris.forEach { uri ->
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
             try {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)?.let {
-                        editorImages.add(EditableImage(it))
-                        added++
-                    }
+                    cropSource = BitmapFactory.decodeStream(stream)
                 }
-            } catch (_: Exception) {}
+                cropZoom = 1f
+                cropPan = Offset.Zero
+                cropWidth = 0.82f
+                cropHeight = 0.82f
+            } catch (e: Exception) {
+                status = "Ошибка открытия изображения: ${e.message}"
+            }
         }
-        status = if (added > 0) "Добавлено изображений: $added" else "Изображения не добавлены"
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
