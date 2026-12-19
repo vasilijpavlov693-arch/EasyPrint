@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,6 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.min
+import kotlin.math.max
+import kotlin.math.roundToInt
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -311,7 +316,7 @@ private fun EasyPrintScreen(
         status = "Подготовка изображения…"
         Thread {
             try {
-                val bitmap = renderEditedImages(sources)
+                val bitmap = renderComposition(sources)
                 val data = bitmapToEscPos(bitmap)
                 activeSocket.outputStream.apply { write(data); flush() }
                 activity.runOnUiThread {
@@ -520,58 +525,53 @@ private fun EasyPrintScreen(
                 } else {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Редактор изображений", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Перетаскивайте изображение пальцем внутри рамки. Двумя пальцами меняйте масштаб. Каждая рамка станет отдельным фрагментом чека.",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = { imagePicker.launch("image/*") },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Добавить изображения") }
-
+                            Text("Холст композиции", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("Добавляйте изображения по одному. Перед добавлением можно кадрировать. На холсте объекты можно двигать, масштабировать, вращать и накладывать друг на друга.",
+                                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(onClick = { imagePicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Добавить изображение")
+                            }
                             if (editorImages.isEmpty()) {
-                                Text("Пока ничего не выбрано.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Холст пуст. Добавьте первое изображение.")
                             } else {
-                                Text("Фрагментов: ${editorImages.size} · итоговая высота подстроится автоматически")
-                                editorImages.forEachIndexed { index, item ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("Изображение ${index + 1}", fontWeight = FontWeight.Medium)
-                                            TextButton(onClick = { editorImages.removeAt(index) }) { Text("Удалить") }
-                                        }
-                                        ImageCropPreview(
-                                            item = item,
-                                            onTransform = { pan, zoom ->
-                                                val current = editorImages[index]
-                                                editorImages[index] = current.copy(
-                                                    scale = (current.scale * zoom).coerceIn(1f, 4f),
-                                                    offsetX = current.offsetX + pan.x,
-                                                    offsetY = current.offsetY + pan.y
-                                                )
-                                            }
+                                Text("Холст: 384 × ${compositionHeight(editorImages)} точек · объектов: ${editorImages.size}")
+                                CompositionCanvas(
+                                    items = editorImages,
+                                    selectedIndex = selectedImage,
+                                    onSelect = { selectedImage = it },
+                                    onTransform = { index, pan, zoom, rotation ->
+                                        val old = editorImages[index]
+                                        editorImages[index] = old.copy(
+                                            centerX = old.centerX + pan.x,
+                                            centerY = old.centerY + pan.y,
+                                            width = (old.width * zoom).coerceIn(24f, 1200f),
+                                            height = (old.height * zoom).coerceIn(24f, 2400f),
+                                            rotation = old.rotation + rotation
                                         )
-                                        Text("Масштаб: ${(item.scale * 100).toInt()}% · двигайте изображение прямо в рамке",
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        OutlinedButton(
-                                            onClick = { editorImages[index] = item.copy(scale = 1f, offsetX = 0f, offsetY = 0f) },
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) { Text("Сбросить кадр") }
                                     }
-                                    if (index != editorImages.lastIndex) HorizontalDivider()
+                                )
+                                if (selectedImage in editorImages.indices) {
+                                    val selected = editorImages[selectedImage]
+                                    Text("Объект ${selectedImage + 1} · ${selected.rotation.roundToInt()}°")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = {
+                                            editorImages[selectedImage] = selected.copy(rotation = selected.rotation - 15f)
+                                        }, modifier = Modifier.weight(1f)) { Text("↶ −15°") }
+                                        OutlinedButton(onClick = {
+                                            editorImages[selectedImage] = selected.copy(rotation = selected.rotation + 15f)
+                                        }, modifier = Modifier.weight(1f)) { Text("+15° ↷") }
+                                        OutlinedButton(onClick = {
+                                            editorImages.removeAt(selectedImage)
+                                            selectedImage = -1
+                                        }, modifier = Modifier.weight(1f)) { Text("Удалить") }
+                                    }
                                 }
                             }
                             Button(
                                 onClick = { printImageNow() },
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = socket?.isConnected == true && !busy && editorImages.isNotEmpty()
-                            ) { Text(if (busy) "Подождите…" else "Напечатать все изображения") }
+                            ) { Text(if (busy) "Подождите…" else "Напечатать композицию") }
                         }
                     }
                 }
